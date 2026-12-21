@@ -1,0 +1,478 @@
+// What the app does, apart from how it looks: the firmware library, booting, saving, and the
+// state the screens draw.
+import { Engine, type EngineState, type EngineStats } from "../engine/engine";
+import {
+  fetchHubCatalog, loadBundledCatalog, mergeHub, minMhzFor,
+  type Catalog, type CatalogEntry,
+} from "../firmware/catalog";
+import { fetchPackage, fetchUrl } from "../firmware/fetch";
+import { checkPackage, fileStem } from "../firmware/fwsc";
+import { Db, sha256, type LibraryEntry, type Source } from "../storage/db";
+import { exportSave, parseSave, type Sector } from "../storage/flash";
+import { loadSettings, storeSettings, type Settings } from "./settings";
+import { Store } from "./store";
+
+export type Sheet = null | "library" | "settings";
+
+export interface Toast {
+  id: number;
+  text: string;
+  tone: "info" | "error";
+  action?: { label: string; run: () => void };
+}
+
+export interface Download {
+  received: number;
+  total: number;
+}
+
+export interface Current {
+  id: string;
+  name: string;
+  version: string;
+  hash: string;
+  mhz: number;
+}
+
+export interface AppState {
+  sheet: Sheet;
+  engine: EngineState;
+  engineDetail: string;
+  current: Current | null;
+  /** The firmware waiting for a tap to start (sound needs a gesture). */
+  pending: LibraryEntry | null;
+  library: LibraryEntry[];
+  catalog: Catalog | null;
+  hub: "idle" | "loading" | "live" | "offline";
+  downloads: Record<string, Download>;
+  stats: EngineStats | null;
+  settings: Settings;
+  toast: Toast | null;
+  updateReady: (() => void) | null;
+  online: boolean;
+  /** When the current firmware's work was last saved on this device. */
+  savedAt: number;
+  /** Taps latch the panel's buttons and keys. */
+  hold: boolean;
+}
+
+const HUB_CACHE = "hub-catalog";
+
+export class Controller {
+  readonly store: Store<AppState>;
+  readonly engine: Engine;
+  readonly db = new Db();
+  private toastId = 0;
+  private saveRevisions = new Map<string, number>();
+  private saveQueue: Promise<void> = Promise.resolve();
+
+  constructor(readonly base: string) {
+    this.store = new Store<AppState>({
+      sheet: null,
+      engine: "idle",
+      engineDetail: "",
+      current: null,
+      pending: null,
+      library: [],
+      catalog: null,
+      hub: "idle",
+      downloads: {},
+      stats: null,
+      settings: loadSettings(),
+      toast: null,
+      updateReady: null,
+      online: navigator.onLine,
+      savedAt: 0,
+      hold: false,
+    });
+    this.engine = new Engine({
+      state: (engine, detail) => this.store.set({ engine, engineDetail: detail ?? "" }),
+      saved: (hash, sectors) => this.persist(hash, sectors),
+      stats: (stats) => this.store.set({ stats }),
+    });
+    addEventListener("online", () => {
+      this.store.set({ online: true });
+      void this.refreshHub();
+    });
+    addEventListener("offline", () => this.store.set({ online: false }));
+    addEventListener("pagehide", () => void this.engine.saveNow());
+  }
+
+  get state(): AppState {
+    return this.store.get();
+  }
+
+  // ------------------------------------------------------------------ start-up
+
+  async init(): Promise<void> {
+    this.engine.preload();
+    const [library] = await Promise.all([
+      this.db.library().catch((e: unknown) => {
+        this.toast(errorText(e), "error");
+        return [] as LibraryEntry[];
+      }),
+      this.loadCatalog(),
+    ]);
+    this.store.set({ library: sortLibrary(library) });
+    const params = new URLSearchParams(location.search);
+    const fw = params.get("fw");
+    const pkg = params.get("package");
+    if (pkg || fw) {
+      history.replaceState(null, "", location.pathname);
+    }
+    if (pkg) {
+      this.store.set({ sheet: "library" });
+      this.toast(`Tap "Open" to load the firmware from ${new URL(pkg, location.href).host}.`, "info", {
+        label: "Open",
+        run: () => void this.openUrl(pkg),
+      });
+      return;
+    }
+    const wanted = fw ? library.find((e) => e.catalogId === fw || e.id === fw) : undefined;
+    const last = wanted ?? library.find((e) => e.id === this.state.settings.last);
+    if (last) {
+      this.store.set({ pending: last });
+    } else if (fw) {
+      const entry = this.catalogEntry(fw);
+      if (entry) this.store.set({ sheet: "library" });
+    } else if (!library.length) {
+      this.store.set({ sheet: "library" });
+    }
+  }
+
+  private async loadCatalog(): Promise<void> {
+    try {
+      let catalog = await loadBundledCatalog(this.base);
+      const cached = await this.db.getValue<unknown>(HUB_CACHE).catch(() => undefined);
+      if (cached) catalog = mergeHub(catalog, cached);
+      this.store.set({ catalog });
+      void this.refreshHub();
+    } catch (e) {
+      this.toast(`The firmware list did not load: ${errorText(e)}`, "error");
+    }
+  }
+
+  /** Bring the catalog up to date from the Hub, when online. */
+  async refreshHub(): Promise<void> {
+    if (!navigator.onLine || this.state.hub === "loading") {
+      if (!navigator.onLine) this.store.set({ hub: "offline" });
+      return;
+    }
+    this.store.set({ hub: "loading" });
+    try {
+      const hub = await fetchHubCatalog(AbortSignal.timeout(15000));
+      const bundled = await loadBundledCatalog(this.base);
+      this.store.set({ catalog: mergeHub(bundled, hub), hub: "live" });
+      await this.db.setValue(HUB_CACHE, hub).catch(() => {});
+    } catch {
+      this.store.set({ hub: "offline" });
+    }
+  }
+
+  catalogEntry(id: string): CatalogEntry | undefined {
+    return this.state.catalog?.firmwares.find((f) => f.id === id || f.hub === id);
+  }
+
+  // ------------------------------------------------------------------ sheets and messages
+
+  openSheet(sheet: Sheet): void {
+    this.store.set({ sheet });
+  }
+
+  toast(text: string, tone: Toast["tone"] = "info", action?: Toast["action"]): void {
+    const id = ++this.toastId;
+    this.store.set({ toast: { id, text, tone, action } });
+    if (!action) {
+      setTimeout(() => {
+        if (this.state.toast?.id === id) this.store.set({ toast: null });
+      }, tone === "error" ? 8000 : 4000);
+    }
+  }
+
+  dismissToast(): void {
+    this.store.set({ toast: null });
+  }
+
+  setHold(hold: boolean): void {
+    this.store.set({ hold });
+    if (hold) this.toast("Hold is on: tap buttons and keys to latch them, for combinations such as SEL + another button.");
+  }
+
+  updateSettings(patch: Partial<Settings>): void {
+    const settings = { ...this.state.settings, ...patch };
+    storeSettings(settings);
+    this.store.set({ settings });
+  }
+
+  // ------------------------------------------------------------------ playing
+
+  /** Start the firmware that waits for a tap. Call from the tap. */
+  async startPending(): Promise<void> {
+    const entry = this.state.pending;
+    if (!entry) return;
+    await this.play(entry);
+  }
+
+  /** Play a library entry. Call from a user gesture. */
+  async play(entry: LibraryEntry): Promise<void> {
+    const unlocking = this.engine.unlock().catch(() => {});
+    try {
+      const bytes = await this.db.getPackage(entry.hash);
+      if (!bytes) throw new Error(`${entry.name} is no longer on this device. Download it again from the library.`);
+      await unlocking;
+      await this.boot(entry, bytes);
+    } catch (e) {
+      this.toast(errorText(e), "error");
+    }
+  }
+
+  private async boot(entry: LibraryEntry, bytes: Uint8Array): Promise<void> {
+    // Keep the current firmware's work before switching away from it.
+    if (this.engine.running) await this.engine.saveNow(true).catch(() => false);
+    await this.saveQueue;
+    const save = await this.db.getSave(entry.hash).catch(() => undefined);
+    const catalogEntry = entry.catalogId ? this.catalogEntry(entry.catalogId) : undefined;
+    const mhz = Math.max(this.state.settings.mhz, minMhzFor(catalogEntry, entry.hash));
+    this.saveRevisions.set(entry.hash, save?.revision ?? 0);
+    this.store.set({
+      pending: null,
+      sheet: null,
+      current: { id: entry.id, name: entry.name, version: entry.version, hash: entry.hash, mhz },
+      stats: null,
+      savedAt: save?.updatedAt ?? 0,
+    });
+    await this.engine.boot({ hash: entry.hash, name: entry.name, bytes, sectors: save?.sectors ?? [], mhz });
+    const played = { ...entry, playedAt: Date.now() };
+    await this.db.putEntry(played).catch(() => {});
+    this.updateSettings({ last: entry.id });
+    this.store.set((s) => ({ library: sortLibrary(s.library.map((e) => (e.id === entry.id ? played : e))) }));
+  }
+
+  /** Restart the current firmware (after a clock change, or a crash). */
+  async restart(): Promise<void> {
+    const id = this.state.current?.id ?? this.state.pending?.id;
+    const entry = this.state.library.find((e) => e.id === id);
+    if (entry) await this.play(entry);
+  }
+
+  /** Download (if needed) and play a catalog firmware. Call from a user gesture. */
+  async playCatalog(entry: CatalogEntry): Promise<void> {
+    const have = this.state.library.find((e) => e.catalogId === entry.id && e.version === entry.version)
+      ?? this.state.library.find((e) => e.catalogId === entry.id && !navigator.onLine);
+    if (have) return this.play(have);
+    const unlocking = this.engine.unlock().catch(() => {});
+    const added = await this.download(entry);
+    if (!added) return;
+    await unlocking;
+    await this.play(added);
+  }
+
+  /** Download a catalog firmware into the library, for offline use. */
+  async download(entry: CatalogEntry): Promise<LibraryEntry | null> {
+    if (this.state.downloads[entry.id]) return null;
+    if (entry.byo) {
+      this.toast(`${entry.name} cannot be downloaded here. Get the .fwsc from ${entry.download ?? entry.repo} and open the file.`, "info");
+      return null;
+    }
+    this.setDownload(entry.id, { received: 0, total: 0 });
+    try {
+      const fetched = await fetchPackage(entry, fetch, (received, total) => this.setDownload(entry.id, { received, total }));
+      return await this.add(fetched.bytes, {
+        source: "catalog",
+        catalogId: entry.id,
+        name: entry.name,
+        version: fetched.version ?? entry.version,
+        author: entry.author,
+        url: fetched.url,
+      });
+    } catch (e) {
+      this.toast(errorText(e), "error");
+      return null;
+    } finally {
+      this.setDownload(entry.id, null);
+    }
+  }
+
+  private setDownload(id: string, d: Download | null): void {
+    this.store.set((s) => {
+      const downloads = { ...s.downloads };
+      if (d) downloads[id] = d;
+      else delete downloads[id];
+      return { downloads };
+    });
+  }
+
+  /** Open a .fwsc from this device. Call from the file picker's change (a gesture). */
+  async openFile(file: File): Promise<void> {
+    const unlocking = this.engine.unlock().catch(() => {});
+    try {
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      const entry = await this.add(bytes, { source: "file", name: fileStem(file.name), version: "", author: "" });
+      await unlocking;
+      if (entry) await this.play(entry);
+    } catch (e) {
+      this.toast(errorText(e), "error");
+    }
+  }
+
+  /** Open a package from any https link that allows it. */
+  async openUrl(url: string): Promise<void> {
+    const unlocking = this.engine.unlock().catch(() => {});
+    const key = `url:${url}`;
+    this.setDownload(key, { received: 0, total: 0 });
+    try {
+      const fetched = await fetchUrl(url, fetch, (received, total) => this.setDownload(key, { received, total }));
+      const entry = await this.add(fetched.bytes, {
+        source: "url", name: fileStem(new URL(fetched.url).pathname), version: "", author: "", url: fetched.url,
+      });
+      await unlocking;
+      if (entry) await this.play(entry);
+    } catch (e) {
+      this.toast(errorText(e), "error");
+    } finally {
+      this.setDownload(key, null);
+    }
+  }
+
+  private async add(
+    bytes: Uint8Array,
+    meta: { source: Source; name: string; version: string; author: string; catalogId?: string; url?: string },
+  ): Promise<LibraryEntry> {
+    const check = checkPackage(bytes);
+    if (!check.ok) throw new Error(check.reason);
+    const hash = await sha256(bytes);
+    const id = meta.catalogId ? `catalog:${meta.catalogId}` : `${meta.source}:${hash.slice(0, 16)}`;
+    const previous = this.state.library.find((e) => e.id === id);
+    const entry: LibraryEntry = {
+      id,
+      hash,
+      name: meta.name,
+      version: meta.version,
+      author: meta.author,
+      source: meta.source,
+      ...(meta.catalogId ? { catalogId: meta.catalogId } : {}),
+      ...(meta.url ? { url: meta.url } : {}),
+      size: bytes.length,
+      addedAt: previous?.addedAt ?? Date.now(),
+      playedAt: previous?.playedAt ?? 0,
+    };
+    await this.db.addToLibrary(entry, bytes);
+    // A newer version replaces the old package (its saves stay, by the old package's hash).
+    if (previous && previous.hash !== hash) {
+      const stillUsed = this.state.library.some((e) => e.hash === previous.hash && e.id !== id);
+      if (!stillUsed) await this.db.removePackage(previous.hash).catch(() => {});
+    }
+    this.store.set((s) => ({ library: sortLibrary([...s.library.filter((e) => e.id !== id), entry]) }));
+    return entry;
+  }
+
+  async remove(entry: LibraryEntry): Promise<void> {
+    if (this.state.current?.id === entry.id) this.engine.stop();
+    await this.db.removeFromLibrary(entry.id);
+    this.store.set((s) => ({
+      library: s.library.filter((e) => e.id !== entry.id),
+      current: s.current?.id === entry.id ? null : s.current,
+      pending: s.pending?.id === entry.id ? null : s.pending,
+    }));
+    this.toast(`Removed ${entry.name}. Its saved work stays on this device.`);
+  }
+
+  // ------------------------------------------------------------------ saved work
+
+  private persist(hash: string, sectors: Sector[]): void {
+    this.saveQueue = this.saveQueue.then(async () => {
+      const revision = (this.saveRevisions.get(hash) ?? 0) + 1;
+      this.saveRevisions.set(hash, revision);
+      const updatedAt = Date.now();
+      try {
+        await this.db.putSave({ hash, sectors, revision, updatedAt });
+        if (this.state.current?.hash === hash) this.store.set({ savedAt: updatedAt });
+      } catch (e) {
+        this.toast(`Your changes were not saved on this device (${errorText(e)}). Export a backup to keep them.`, "error");
+      }
+    });
+  }
+
+  /** Save now, and download the current firmware's work as a .fm1save backup. */
+  async exportBackup(includePackage: boolean): Promise<void> {
+    const cur = this.state.current;
+    if (!cur) return;
+    await this.engine.saveNow();
+    await this.saveQueue;
+    const save = await this.db.getSave(cur.hash);
+    const pkg = includePackage ? await this.db.getPackage(cur.hash) : undefined;
+    const text = exportSave({
+      hash: cur.hash,
+      name: [cur.name, cur.version].filter(Boolean).join(" "),
+      package: pkg ?? null,
+      sectors: save?.sectors ?? [],
+    });
+    const stamp = new Date().toISOString().slice(0, 10);
+    downloadFile(new Blob([text], { type: "application/json" }), `${fileStem(cur.name)}-${stamp}.fm1save`);
+  }
+
+  /** Restore a .fm1save backup (Vaver's or fm1-emu's), and play it. Call from a gesture. */
+  async importBackup(file: File): Promise<void> {
+    const unlocking = this.engine.unlock().catch(() => {});
+    try {
+      const save = parseSave(await file.text());
+      let entry = this.state.library.find((e) => e.hash === save.hash);
+      if (!entry) {
+        if (!save.package) {
+          throw new Error(`This backup is for "${save.name}", which is not on this device. Open that firmware first, then import the backup again.`);
+        }
+        if ((await sha256(save.package)) !== save.hash) throw new Error("The firmware in this backup is damaged.");
+        entry = await this.add(save.package, { source: "file", name: save.name, version: "", author: "" });
+      }
+      this.saveRevisions.set(save.hash, (this.saveRevisions.get(save.hash) ?? 0) + 1);
+      await this.saveQueue;
+      if (this.state.current?.hash === save.hash) this.engine.stop();
+      await this.db.putSave({ hash: save.hash, sectors: save.sectors, revision: this.saveRevisions.get(save.hash)!, updatedAt: Date.now() });
+      await unlocking;
+      await this.play(entry);
+      this.toast(`Restored ${save.name}.`);
+    } catch (e) {
+      this.toast(errorText(e), "error");
+    }
+  }
+
+  /** Erase the current firmware's saved work and start it fresh. */
+  async eraseSave(): Promise<void> {
+    const cur = this.state.current;
+    if (!cur) return;
+    this.engine.stop();
+    await this.saveQueue;
+    await this.db.deleteSave(cur.hash);
+    this.saveRevisions.delete(cur.hash);
+    await this.restartById(cur.id);
+  }
+
+  private async restartById(id: string): Promise<void> {
+    const entry = this.state.library.find((e) => e.id === id);
+    if (entry) await this.play(entry);
+  }
+
+  /** Ask the browser not to evict Vaver's storage (granted to installed apps, mostly). */
+  async persistStorage(): Promise<boolean> {
+    return (await navigator.storage?.persist?.()) ?? false;
+  }
+}
+
+export function sortLibrary(entries: LibraryEntry[]): LibraryEntry[] {
+  return [...entries].sort((a, b) => b.playedAt - a.playedAt || b.addedAt - a.addedAt || a.name.localeCompare(b.name));
+}
+
+export function errorText(e: unknown): string {
+  return e instanceof Error ? e.message : String(e);
+}
+
+export function downloadFile(blob: Blob, name: string): void {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = name;
+  document.body.append(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 10000);
+}

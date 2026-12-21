@@ -1,0 +1,36 @@
+import "fake-indexeddb/auto";
+import { describe, expect, it } from "vitest";
+import { Db, sha256, type LibraryEntry } from "./db";
+
+const entry = (id: string, hash: string): LibraryEntry => ({
+  id, hash, name: id, version: "", author: "", source: "file", size: 3, addedAt: 1, playedAt: 0,
+});
+
+describe("Db", () => {
+  it("keeps packages until no entry uses them", async () => {
+    const db = new Db(indexedDB);
+    await db.addToLibrary(entry("a", "h1"), new Uint8Array([1]));
+    await db.addToLibrary(entry("b", "h1"), new Uint8Array([1]));
+    await db.removeFromLibrary("a");
+    expect(await db.getPackage("h1")).toEqual(new Uint8Array([1]));
+    await db.removeFromLibrary("b");
+    expect(await db.getPackage("h1")).toBeUndefined();
+    expect(await db.library()).toEqual([]);
+  });
+
+  it("stores saves and values", async () => {
+    const db = new Db(indexedDB);
+    await db.putSave({ hash: "h2", sectors: [], revision: 1, updatedAt: 5 });
+    expect((await db.getSave("h2"))?.revision).toBe(1);
+    await db.deleteSave("h2");
+    expect(await db.getSave("h2")).toBeUndefined();
+    await db.setValue("k", { a: 1 });
+    expect(await db.getValue("k")).toEqual({ a: 1 });
+  });
+
+  it("hashes with SHA-256", async () => {
+    expect(await sha256(new TextEncoder().encode("abc"))).toBe(
+      "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+    );
+  });
+});
