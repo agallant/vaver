@@ -420,12 +420,14 @@ export class Controller {
     const replaced = previous && previous.hash !== hash ? previous : undefined;
     let hasWork = false;
     if (replaced) {
-      // The old version may be playing with work not yet stored: store it first. If that fails,
-      // or the stored work cannot be read, keep the old version rather than risk losing it.
-      const flushed = this.engine.running?.hash === replaced.hash ? await this.saveAll() : true;
+      // An old version that is playing may still save work (it can go on playing after the
+      // download), so it is kept. Otherwise keep it if it has saved work, or if that cannot be
+      // read, rather than risk losing the work.
+      const playing = this.engine.running?.hash === replaced.hash;
+      if (playing) await this.saveAll();
       await this.saveQueue;
       const oldSave = await this.db.getSave(replaced.hash).then((v) => v ?? null, () => undefined);
-      hasWork = !flushed || oldSave === undefined || (oldSave?.sectors.length ?? 0) > 0;
+      hasWork = playing || oldSave === undefined || (oldSave?.sectors.length ?? 0) > 0;
     }
     let kept: LibraryEntry | undefined;
     if (replaced && hasWork) {
