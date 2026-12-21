@@ -102,12 +102,16 @@ export class Db {
     return this.read<Uint8Array>("packages", hash);
   }
 
-  /** Keep a package and its library entry together. */
-  async addToLibrary(entry: LibraryEntry, bytes: Uint8Array): Promise<void> {
+  /**
+   * Keep a package and its library entry together, in one transaction with any other entries
+   * that must land with it (an old version kept alongside its replacement).
+   */
+  async addToLibrary(entry: LibraryEntry, bytes: Uint8Array, alongside: LibraryEntry[] = []): Promise<void> {
     const db = await this.open();
     const tx = db.transaction(["packages", "library"], "readwrite");
     tx.objectStore("packages").put(bytes, entry.hash);
     tx.objectStore("library").put(entry, entry.id);
+    for (const e of alongside) tx.objectStore("library").put(e, e.id);
     return done(tx);
   }
 

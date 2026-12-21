@@ -364,28 +364,29 @@ export class Controller {
       addedAt: previous?.addedAt ?? Date.now(),
       playedAt: previous?.playedAt ?? 0,
     };
-    await this.db.addToLibrary(entry, bytes);
     // A newer version replaces the old package. Its saved work stays, by the old package's hash,
-    // but the new version starts without it (it may not even read the old layout), so say so.
-    if (previous && previous.hash !== hash) {
-      const oldSave = await this.db.getSave(previous.hash).catch(() => undefined);
-      const stillUsed = this.state.library.some((e) => e.hash === previous.hash && e.id !== id);
-      if (oldSave?.sectors.length) {
-        // Keep the old version as a library entry of its own, so its work can still be played
-        // and exported.
-        const kept: LibraryEntry = {
-          ...previous,
-          id: `file:${previous.hash.slice(0, 16)}`,
-          name: `${previous.name}${previous.version ? ` ${previous.version}` : ""} (old version)`,
-          source: "file",
-        };
-        delete kept.catalogId;
-        await this.db.putEntry(kept).catch(() => {});
-        this.store.set((s) => ({ library: sortLibrary([...s.library.filter((e) => e.id !== kept.id), kept]) }));
-        this.toast(`${entry.name} ${entry.version} starts without the work saved in ${previous.version || "the old version"}. The old version stays in your library as "${kept.name}" to play or export it.`, "info");
-      } else if (!stillUsed) {
-        await this.db.removePackage(previous.hash).catch(() => {});
-      }
+    // but the new version starts without it (it may not even read the old layout). So an old
+    // version with saved work is kept as a library entry of its own, written in the same
+    // transaction as its replacement, to play or export that work.
+    const replaced = previous && previous.hash !== hash ? previous : undefined;
+    const oldSave = replaced ? await this.db.getSave(replaced.hash).catch(() => undefined) : undefined;
+    let kept: LibraryEntry | undefined;
+    if (replaced && oldSave?.sectors.length) {
+      kept = {
+        ...replaced,
+        id: `file:${replaced.hash.slice(0, 16)}`,
+        name: `${replaced.name}${replaced.version ? ` ${replaced.version}` : ""} (old version)`,
+        source: "file",
+      };
+      delete kept.catalogId;
+    }
+    await this.db.addToLibrary(entry, bytes, kept ? [kept] : []);
+    if (kept) {
+      const k = kept;
+      this.store.set((s) => ({ library: sortLibrary([...s.library.filter((e) => e.id !== k.id), k]) }));
+      this.toast(`${entry.name} ${entry.version} starts without the work saved in ${replaced!.version || "the old version"}. The old version stays in your library as "${k.name}" to play or export it.`, "info");
+    } else if (replaced && !this.state.library.some((e) => e.hash === replaced.hash && e.id !== id)) {
+      await this.db.removePackage(replaced.hash).catch(() => {});
     }
     this.store.set((s) => ({ library: sortLibrary([...s.library.filter((e) => e.id !== id), entry]) }));
     return entry;
@@ -422,23 +423,27 @@ export class Controller {
 
   /**
    * Save the playing firmware's work on this device now. False (after saying why) if it could
-   * not be read or stored.
+   * not be read or stored. With `pause`, the firmware stays paused after a successful save (so
+   * nothing it writes later is lost), and resumes if saving failed.
    */
-  async saveAll(): Promise<boolean> {
+  async saveAll(pause = false): Promise<boolean> {
     if (this.engine.running) {
       try {
-        await this.engine.saveNow();
+        await this.engine.saveNow(pause);
       } catch (e) {
+        if (pause) this.engine.resume();
         this.toast(`Your latest changes could not be saved: ${errorText(e)}`, "error");
         return false;
       }
     }
-    return this.saveQueue;
+    const stored = await this.saveQueue;
+    if (!stored && pause) this.engine.resume();
+    return stored;
   }
 
-  /** Take a new version of the app, once the current work is safely stored. */
+  /** Take a new version of the app, once the current work is safely stored (and frozen). */
   async applyUpdate(update: () => void): Promise<void> {
-    if (await this.saveAll()) update();
+    if (await this.saveAll(true)) update();
   }
 
   /**

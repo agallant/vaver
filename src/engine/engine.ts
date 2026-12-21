@@ -234,6 +234,11 @@ export class Engine {
     return sectors;
   }
 
+  /** Carry on after a paused snapshot that was not followed by a switch. */
+  resume(): void {
+    if (this.session) this.send({ type: "resume" });
+  }
+
   key(id: number, down: boolean): void {
     if (id < 0 || id >= LED_COUNT || (this.down[id] === 1) === down) return;
     this.down[id] = down ? 1 : 0;

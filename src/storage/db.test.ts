@@ -18,6 +18,12 @@ describe("Db", () => {
     expect(await db.library()).toEqual([]);
   });
 
+  it("writes an entry kept alongside a new package in the same step", async () => {
+    const db = new Db(indexedDB);
+    await db.addToLibrary(entry("catalog:x", "new"), new Uint8Array([2]), [entry("file:old", "old")]);
+    expect((await db.library()).map((e) => e.id).sort()).toEqual(["catalog:x", "file:old"]);
+  });
+
   it("stores saves and values", async () => {
     const db = new Db(indexedDB);
     await db.putSave({ hash: "h2", sectors: [], revision: 1, updatedAt: 5 });
