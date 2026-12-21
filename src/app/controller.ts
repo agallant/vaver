@@ -82,6 +82,8 @@ export class Controller {
   private switchToken = 0;
   /** Rejects the waits of the switch in progress, when a stop or a newer switch overtakes it. */
   private cancelSwitch: (() => void) | null = null;
+  /** Set while an app update is being applied: no firmware starts until the page reloads. */
+  private updating = false;
 
   constructor(readonly base: string) {
     this.store = new Store<AppState>({
@@ -236,6 +238,10 @@ export class Controller {
 
   /** Play a library entry. Call from a user gesture. */
   async play(entry: LibraryEntry): Promise<void> {
+    if (this.updating) {
+      this.toast("Vaver is updating. It will reload in a moment.");
+      return;
+    }
     const sw = this.beginSwitch();
     const unlocking = this.engine.unlock().catch(() => {});
     try {
@@ -507,12 +513,22 @@ export class Controller {
 
   /** Take a new version of the app, once the current work is safely stored (and frozen). */
   async applyUpdate(update: () => void): Promise<void> {
-    if (!(await this.saveAll(true))) return;
+    if (this.updating) return;
+    // No firmware may start until the page reloads: it would run unpaused and its work be lost.
+    this.updating = true;
+    this.cancelSwitch?.();
+    this.cancelSwitch = null;
+    this.switchToken++;
+    if (!(await this.saveAll(true))) {
+      this.updating = false;
+      return;
+    }
     const token = this.switchToken;
     update();
     // The new version reloads the page. If it has not after a while, play on rather than stay
     // silent (the offer stays, to try again).
     setTimeout(() => {
+      this.updating = false;
       if (token === this.switchToken) this.engine.resume();
     }, UPDATE_RELOAD_MS);
   }
