@@ -199,6 +199,16 @@ export class Engine {
   }
 
   /** Stop the firmware (keeping the audio output). */
+  /**
+   * Cancel a boot that has not yet replaced the running firmware, which keeps running. A boot
+   * that already has has to be stopped instead.
+   */
+  cancelStarting(): void {
+    if (!this.cancelStart) return;
+    this.generation++;
+    this.cancelBoots();
+    this.setState(this.session ? "running" : "idle");
+  }
   stop(): void {
     this.generation++;
     this.cancelBoots();

@@ -61,6 +61,8 @@ export interface AppState {
 interface Switch {
   /** Throws BootCancelled once the switch has been overtaken. */
   current(): void;
+  /** Whether the switch is still the latest one. */
+  live(): boolean;
   /** Await this, or BootCancelled as soon as the switch is overtaken. */
   wait<T>(p: Promise<T>): Promise<T>;
 }
@@ -252,6 +254,9 @@ export class Controller {
     } catch (e) {
       // Stopped or replaced by another firmware before it started: nothing went wrong.
       if (e instanceof BootCancelled) return;
+      // This switch (or one it overtook) may have paused the firmware that is still playing;
+      // as the latest switch, it is the one to let that play on.
+      if (sw.live()) this.engine.resume();
       this.toast(errorText(e), "error");
     }
   }
@@ -272,6 +277,7 @@ export class Controller {
     };
     return {
       current,
+      live: () => token === this.switchToken,
       wait: async <T>(p: Promise<T>): Promise<T> => {
         const value = await Promise.race([p, cancelled]);
         current();
@@ -519,6 +525,7 @@ export class Controller {
     this.cancelSwitch?.();
     this.cancelSwitch = null;
     this.switchToken++;
+    this.engine.cancelStarting();
     if (!(await this.saveAll(true))) {
       this.updating = false;
       return;
