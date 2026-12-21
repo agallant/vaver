@@ -67,6 +67,8 @@ export class Controller {
   private toastId = 0;
   private saveRevisions = new Map<string, number>();
   private saveQueue: Promise<boolean> = Promise.resolve(true);
+  /** Bumped by every firmware switch and stop, so a switch that was overtaken stops there. */
+  private switchToken = 0;
 
   constructor(readonly base: string) {
     this.store = new Store<AppState>({
@@ -235,10 +237,16 @@ export class Controller {
   }
 
   private async boot(entry: LibraryEntry, bytes: Uint8Array): Promise<void> {
+    const token = ++this.switchToken;
+    const stillWanted = () => {
+      if (token !== this.switchToken) throw new BootCancelled();
+    };
     // Keep the current firmware's work before switching away from it.
     if (this.engine.running) await this.engine.saveNow(true).catch(() => []);
+    stillWanted();
     await this.saveQueue;
     const save = await this.db.getSave(entry.hash).catch(() => undefined);
+    stillWanted();
     const catalogEntry = entry.catalogId ? this.catalogEntry(entry.catalogId) : undefined;
     const mhz = Math.max(this.state.settings.mhz, minMhzFor(catalogEntry, entry.hash));
     this.saveRevisions.set(entry.hash, save?.revision ?? 0);
@@ -254,6 +262,12 @@ export class Controller {
     await this.db.putEntry(played).catch(() => {});
     this.updateSettings({ last: entry.id });
     this.store.set((s) => ({ library: sortLibrary(s.library.map((e) => (e.id === entry.id ? played : e))) }));
+  }
+
+  /** Stop the firmware, and any switch to another still on its way. */
+  private stopEngine(): void {
+    this.switchToken++;
+    this.engine.stop();
   }
 
   /** Restart the current firmware (after a clock change, or a crash). */
@@ -401,7 +415,7 @@ export class Controller {
   }
 
   async remove(entry: LibraryEntry): Promise<void> {
-    if (this.state.current?.id === entry.id) this.engine.stop();
+    if (this.state.current?.id === entry.id) this.stopEngine();
     await this.db.removeFromLibrary(entry.id);
     this.store.set((s) => ({
       library: s.library.filter((e) => e.id !== entry.id),
@@ -508,7 +522,7 @@ export class Controller {
       }
       this.saveRevisions.set(save.hash, (this.saveRevisions.get(save.hash) ?? 0) + 1);
       await this.saveQueue;
-      if (this.state.current?.hash === save.hash) this.engine.stop();
+      if (this.state.current?.hash === save.hash) this.stopEngine();
       await this.db.putSave({ hash: save.hash, sectors: save.sectors, revision: this.saveRevisions.get(save.hash)!, updatedAt: Date.now() });
       await unlocking;
       await this.play(entry);
@@ -522,7 +536,7 @@ export class Controller {
   async eraseSave(): Promise<void> {
     const cur = this.state.current;
     if (!cur) return;
-    this.engine.stop();
+    this.stopEngine();
     await this.saveQueue;
     await this.db.deleteSave(cur.hash);
     this.saveRevisions.delete(cur.hash);

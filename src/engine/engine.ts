@@ -79,6 +79,8 @@ export class Engine {
   private bootWaiters = new Map<number, { resolve: () => void; reject: (e: Error) => void }>();
   /** Bumped by every boot and stop, so a boot that was overtaken knows to give up. */
   private generation = 0;
+  /** Ends the wait of a boot still loading the core or unlocking sound, when it is overtaken. */
+  private cancelStart: (() => void) | null = null;
   private statWindow = { started: 0, busy: 0, emulated: 0, starved: 0 };
   private _state: EngineState = "idle";
   pot = POT_REST;
@@ -164,8 +166,13 @@ export class Engine {
     this.setState("starting");
     try {
       this.preload();
-      const [wasm] = await Promise.all([this.wasm!, this.unlock()]);
+      const overtaken = new Promise<never>((_, reject) => {
+        this.cancelStart = () => reject(new BootCancelled());
+      });
+      overtaken.catch(() => {});
+      const [wasm] = await Promise.race([Promise.all([this.wasm!, this.unlock()]), overtaken]);
       if (generation !== this.generation) throw new BootCancelled();
+      this.cancelStart = null;
       this.releaseAll();
       const seq = ++this.seq;
       this.session = { seq, hash: req.hash, name: req.name, base: null };
@@ -183,7 +190,8 @@ export class Engine {
       if (this.pot !== POT_REST) this.send({ type: "pot", value: this.pot });
       this.setState("running");
     } catch (error) {
-      if (error instanceof BootCancelled) throw error;
+      // Stopped or overtaken: whatever failed belongs to a boot nobody waits for any more.
+      if (error instanceof BootCancelled || generation !== this.generation) throw new BootCancelled();
       const message = error instanceof Error ? error.message : String(error);
       this.setState("error", message);
       throw error instanceof Error ? error : new Error(message);
@@ -203,6 +211,8 @@ export class Engine {
   }
 
   private cancelBoots(): void {
+    this.cancelStart?.();
+    this.cancelStart = null;
     for (const waiter of this.bootWaiters.values()) waiter.reject(new BootCancelled());
     this.bootWaiters.clear();
   }
