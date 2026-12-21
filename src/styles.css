@@ -669,3 +669,10 @@ kbd {
   .topbar:has(.chip-pair, .chip.recording) .brand { display: none; }
   .topbar:has(.chip-pair, .chip.recording) .offline { width: 24px; }
 }
+.banks { list-style: none; margin: 0.5rem 0 0; padding: 0; }
+.banks > li { border-bottom: 1px solid var(--line); }
+.banks > li.current .bank-name { color: var(--ok); }
+.bank-row { display: flex; align-items: center; gap: 0.35rem; }
+.bank-name { flex: 1; min-width: 0; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); }
+.voices { columns: 2; margin: 0 0 0.6rem; padding-left: 1.8rem; color: var(--muted); font-size: 0.85rem; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+.bank-confirm { margin: 0 0 0.6rem; font-size: 0.88rem; }

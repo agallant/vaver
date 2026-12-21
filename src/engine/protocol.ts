@@ -60,6 +60,9 @@ export type ToWorklet =
   /** Start or stop recording `id` (numbered by the page, independent of firmware boots). */
   | { type: "record"; on: boolean; id: number };
 
+/** What became of a DX7 bank given at boot. */
+export type SyxResult = "none" | "loaded" | "unsupported";
+
 export interface JitStats {
   regions: number;
   failed: number;
@@ -89,7 +92,7 @@ export interface FrameMessage {
 
 export type FromWorklet =
   | FrameMessage
-  | { type: "booted"; seq: number; base: Uint8Array; flash: Uint8Array }
+  | { type: "booted"; seq: number; base: Uint8Array; flash: Uint8Array; syx: SyxResult }
   | { type: "flash-changed"; seq: number }
   /** Recorded audio of recording `id`: 16-bit stereo, interleaved; `last` ends it. */
   | { type: "audio"; id: number; pcm: Int16Array; last?: boolean }

@@ -1,12 +1,14 @@
 // What the app does, apart from how it looks: the firmware library, booting, saving, and the
 // state the screens draw.
 import { BootCancelled, Engine, type EngineState, type EngineStats } from "../engine/engine";
+import type { SyxResult } from "../engine/protocol";
 import {
   fetchHubCatalog, loadBundledCatalog, mergeHub, minMhzFor,
   type Catalog, type CatalogEntry,
 } from "../firmware/catalog";
 import { fetchPackage, fetchUrl } from "../firmware/fetch";
 import { checkPackage, fileStem } from "../firmware/fwsc";
+import { bulkDump, parseBank } from "../firmware/syx";
 import { MidiIn } from "../input/midi";
 import { Db, sha256, type LibraryEntry, type Source } from "../storage/db";
 import { exportSave, parseSave, type Sector } from "../storage/flash";
@@ -37,6 +39,16 @@ export interface Current {
   version: string;
   hash: string;
   mhz: number;
+}
+
+/** A DX7 bank kept in the patch library. */
+export interface BankRecord {
+  id: string;
+  name: string;
+  names: string[];
+  /** The 4096 bytes of voice data. */
+  data: Uint8Array;
+  addedAt: number;
 }
 
 export interface AppState {
@@ -70,6 +82,10 @@ export interface AppState {
    * them. It stays until shared, so a toast that replaces the offer does not lose it.
    */
   unsharedRecording: File | null;
+  /** DX7 banks in the patch library. */
+  banks: BankRecord[];
+  /** The bank last loaded into the current firmware's patch memory, if any. */
+  bankId: string | null;
 }
 
 interface Switch {
@@ -84,6 +100,11 @@ interface Switch {
 const HUB_CACHE = "hub-catalog";
 /** How long a taken update has to reload the page before the paused firmware plays on. */
 const UPDATE_RELOAD_MS = 10000;
+const BANKS = "banks";
+/** The bank last loaded into a firmware's patch memory (it stays there, in the firmware's saved data). */
+const bankKey = (hash: string) => `bank-for:${hash}`;
+/** A bank to load into a firmware's patch memory when it next starts. */
+const bankLoadKey = (hash: string) => `bank-load:${hash}`;
 
 /** A replaced version kept as a library entry of its own, to play or export its saved work. */
 function oldVersionEntry(replaced: LibraryEntry): LibraryEntry {
@@ -157,6 +178,8 @@ export class Controller {
       recordingSince: 0,
       recordingStopping: false,
       unsharedRecording: null,
+      banks: [],
+      bankId: null,
     });
     this.engine = new Engine({
       state: (engine, detail) => this.store.set({ engine, engineDetail: detail ?? "" }),
@@ -190,7 +213,8 @@ export class Controller {
       }),
       this.loadCatalog(),
     ]);
-    this.store.set({ library: sortLibrary(library) });
+    const banks = await this.db.getValue<BankRecord[]>(BANKS).catch(() => undefined);
+    this.store.set({ library: sortLibrary(library), banks: banks ?? [] });
     const params = new URLSearchParams(location.search);
     const fw = params.get("fw");
     const pkg = params.get("package");
@@ -519,6 +543,11 @@ export class Controller {
     }
     await sw.wait(this.saveQueue);
     const save = await sw.wait(this.db.getSave(entry.hash).catch(() => undefined));
+    const loadedId = (await sw.wait(this.db.getValue<string>(bankKey(entry.hash)).catch(() => undefined))) ?? null;
+    const loadId = (await sw.wait(this.db.getValue<string>(bankLoadKey(entry.hash)).catch(() => undefined))) ?? null;
+    // A bank is loaded once, over the saved data; from then on the saved data carries it, with
+    // any changes the firmware saves to its voices.
+    const bank = loadId ? this.state.banks.find((b) => b.id === loadId) : undefined;
     const catalogEntry = entry.catalogId ? this.catalogEntry(entry.catalogId) : undefined;
     const mhz = Math.max(this.state.settings.mhz, minMhzFor(catalogEntry, entry.hash));
     this.saveRevisions.set(entry.hash, save?.revision ?? 0);
@@ -534,10 +563,14 @@ export class Controller {
     });
     this.savedAts.set(entry.hash, save?.updatedAt ?? 0);
     if (this.state.current) this.started.set(startedKey(entry.hash, this.state.current.mhz), this.state.current);
+    this.store.set({ bankId: loadedId });
     // A newer switch settles this one at once, even while the worklet is still booting it.
-    const booting = this.engine.boot({ hash: entry.hash, name: entry.name, bytes, sectors: save?.sectors ?? [], mhz });
+    const booting = this.engine.boot({
+      hash: entry.hash, name: entry.name, bytes, sectors: save?.sectors ?? [], mhz, syx: bank ? bulkDump(bank.data) : null,
+    });
     booting.catch(() => {});
-    await sw.wait(booting);
+    const syx = await sw.wait(booting);
+    if (loadId) await this.bankLoaded(entry, loadId, bank, syx);
     if (this.state.settings.midiInput) void this.connectMidi(false);
     // Only on the entry as it still is: one removed or replaced by a newer version meanwhile is
     // left as it is (a replacement keeps this version as an entry of its own).
@@ -937,6 +970,77 @@ export class Controller {
   private async restartById(id: string): Promise<void> {
     const entry = this.state.library.find((e) => e.id === id);
     if (entry) await this.play(entry);
+  }
+
+  // ------------------------------------------------------------------ DX7 banks
+
+  /** Add a .syx bank to the patch library. */
+  async addBank(file: File): Promise<BankRecord | null> {
+    try {
+      const { data, names } = parseBank(new Uint8Array(await file.arrayBuffer()));
+      const id = (await sha256(data)).slice(0, 16);
+      const existing = this.state.banks.find((b) => b.id === id);
+      if (existing) {
+        this.toast(`“${existing.name}” is already in the library.`);
+        return existing;
+      }
+      const bank: BankRecord = { id, name: fileStem(file.name).replace(/\.syx$/i, ""), names, data, addedAt: Date.now() };
+      const banks = [...this.state.banks, bank];
+      await this.db.setValue(BANKS, banks);
+      this.store.set({ banks });
+      return bank;
+    } catch (e) {
+      this.toast(errorText(e), "error");
+      return null;
+    }
+  }
+
+  async removeBank(id: string): Promise<void> {
+    const banks = this.state.banks.filter((b) => b.id !== id);
+    await this.db.setValue(BANKS, banks);
+    this.store.set({ banks, bankId: this.state.bankId === id ? null : this.state.bankId });
+  }
+
+  /**
+   * Restart the current firmware with this bank loaded into its patch memory, in place of the
+   * voices there. It stays there, in the firmware's saved data, until another bank is loaded.
+   */
+  async useBank(id: string): Promise<void> {
+    const cur = this.state.current;
+    if (!cur) return;
+    try {
+      await this.db.setValue(bankLoadKey(cur.hash), id);
+    } catch (e) {
+      this.toast(errorText(e), "error");
+      return;
+    }
+    await this.restart();
+  }
+
+  /** After a boot that was given a bank to load: say what became of it, and keep it. */
+  private async bankLoaded(entry: LibraryEntry, id: string, bank: BankRecord | undefined, syx: SyxResult): Promise<void> {
+    await this.db.setValue(bankLoadKey(entry.hash), null).catch(() => {});
+    if (!bank) return; // removed from the library meanwhile
+    if (syx === "unsupported") {
+      this.toast(`${entry.name} has no DX7 patch memory, so it started without the bank “${bank.name}”.`);
+      return;
+    }
+    if (syx !== "loaded") return;
+    await this.db.setValue(bankKey(entry.hash), id).catch(() => {});
+    if (this.state.current?.hash !== entry.hash) return; // another firmware started meanwhile
+    this.store.set({ bankId: id });
+    // Keep it in the saved data now, so it is there next time even if the firmware writes nothing.
+    try {
+      await this.engine.saveNow();
+      this.toast(`“${bank.name}” is in ${entry.name}'s patch memory. It stays there, with changes you save, until you load another bank.`);
+    } catch {
+      this.toast(`“${bank.name}” is loaded. It is kept in the saved data the next time ${entry.name} saves.`);
+    }
+  }
+
+  /** Download a bank as a standard .syx bulk dump. */
+  exportBank(bank: BankRecord): void {
+    downloadFile(new Blob([bulkDump(bank.data) as Uint8Array<ArrayBuffer>], { type: "application/octet-stream" }), `${fileStem(bank.name)}.syx`);
   }
 
   /** Ask the browser not to evict Vaver's storage (granted to installed apps, mostly). */
