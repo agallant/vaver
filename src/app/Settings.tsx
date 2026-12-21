@@ -7,7 +7,6 @@ import type { Latency } from "./settings";
 import { useStore } from "./store";
 
 function ago(t: number): string {
-  if (!t) return "not yet";
   const s = Math.round((Date.now() - t) / 1000);
   if (s < 60) return "just now";
   if (s < 3600) return `${Math.round(s / 60)} min ago`;
@@ -67,7 +66,7 @@ export function Settings({ app }: { app: Controller }) {
           <h3 id="s-saves">Saved work</h3>
           <p class="hint">
             Patterns, patches and settings that {current.name} saves are kept on this device automatically
-            (last saved {ago(savedAt)}). Back them up to keep a copy, or to move them to another device,
+            ({savedAt ? `last saved ${ago(savedAt)}` : "nothing saved yet"}). Back them up to keep a copy, or to move them to another device,
             fm1-emu or its DAW plugin.
           </p>
           <label class="check">
