@@ -267,6 +267,9 @@ export class Controller {
    */
   private beginSwitch(): Switch {
     this.cancelSwitch?.();
+    // A boot of the overtaken switch that has not yet replaced the running firmware stops here.
+    // One that has is the running firmware now, and this switch saves and replaces it in turn.
+    this.engine.cancelStarting();
     const token = ++this.switchToken;
     const cancelled = new Promise<never>((_, reject) => {
       this.cancelSwitch = () => reject(new BootCancelled());
@@ -303,6 +306,7 @@ export class Controller {
       savedAt: save?.updatedAt ?? 0,
     });
     await this.engine.boot({ hash: entry.hash, name: entry.name, bytes, sectors: save?.sectors ?? [], mhz });
+    sw.current();
     const played = { ...entry, playedAt: Date.now() };
     await this.db.putEntry(played).catch(() => {});
     this.updateSettings({ last: entry.id });
