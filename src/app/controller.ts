@@ -69,6 +69,8 @@ export class Controller {
   private saveQueue: Promise<boolean> = Promise.resolve(true);
   /** Bumped by every firmware switch and stop, so a switch that was overtaken stops there. */
   private switchToken = 0;
+  /** Bumped by every stop, so a play still loading its package does not start after one. */
+  private stopCount = 0;
 
   constructor(readonly base: string) {
     this.store = new Store<AppState>({
@@ -223,12 +225,13 @@ export class Controller {
 
   /** Play a library entry. Call from a user gesture. */
   async play(entry: LibraryEntry): Promise<void> {
+    const stops = this.stopCount;
     const unlocking = this.engine.unlock().catch(() => {});
     try {
       const bytes = await this.db.getPackage(entry.hash);
       if (!bytes) throw new Error(`${entry.name} is no longer on this device. Download it again from the library.`);
       await unlocking;
-      await this.boot(entry, bytes);
+      await this.boot(entry, bytes, stops);
     } catch (e) {
       // Stopped or replaced by another firmware before it started: nothing went wrong.
       if (e instanceof BootCancelled) return;
@@ -236,11 +239,12 @@ export class Controller {
     }
   }
 
-  private async boot(entry: LibraryEntry, bytes: Uint8Array): Promise<void> {
+  private async boot(entry: LibraryEntry, bytes: Uint8Array, stops: number): Promise<void> {
     const token = ++this.switchToken;
     const stillWanted = () => {
-      if (token !== this.switchToken) throw new BootCancelled();
+      if (token !== this.switchToken || stops !== this.stopCount) throw new BootCancelled();
     };
+    stillWanted();
     // Keep the current firmware's work before switching away from it.
     if (this.engine.running) await this.engine.saveNow(true).catch(() => []);
     stillWanted();
@@ -267,6 +271,7 @@ export class Controller {
   /** Stop the firmware, and any switch to another still on its way. */
   private stopEngine(): void {
     this.switchToken++;
+    this.stopCount++;
     this.engine.stop();
   }
 
