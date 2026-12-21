@@ -134,6 +134,8 @@ export function Settings({ app }: { app: Controller }) {
         <p class="hint">A new buffer size applies when Vaver next opens.</p>
       </section>
 
+      <MidiSettings app={app} />
+
       <section aria-labelledby="s-display">
         <h3 id="s-display">Display</h3>
         <label class="check">
@@ -193,5 +195,61 @@ export function Settings({ app }: { app: Controller }) {
         </p>
       </section>
     </div>
+  );
+}
+
+function MidiSettings({ app }: { app: Controller }) {
+  const settings = useStore(app.store, (s) => s.settings);
+  const [ports, setPorts] = useState(() => app.midi.ports);
+  const [active, setActive] = useState(false);
+  useEffect(() => app.midi.onChange(() => setPorts(app.midi.ports)), [app]);
+  // The activity light: lit while messages arrive.
+  useEffect(() => {
+    const timer = setInterval(() => setActive(performance.now() - app.midi.lastMessageAt < 300), 150);
+    return () => clearInterval(timer);
+  }, [app]);
+
+  if (!app.midi.supported) {
+    return (
+      <section aria-labelledby="s-midi">
+        <h3 id="s-midi">MIDI</h3>
+        <p class="hint">This browser has no Web MIDI, so MIDI keyboards cannot play Vaver here. Chrome, Edge and Firefox have it; Safari does not.</p>
+      </section>
+    );
+  }
+  const known = settings.midiInput === "" || settings.midiInput === "all" || ports.some((p) => p.id === settings.midiInput);
+  return (
+    <section aria-labelledby="s-midi">
+      <h3 id="s-midi">
+        MIDI <span class={`midi-light${active ? " on" : ""}`} aria-hidden="true" />
+      </h3>
+      <div class="field">
+        <label for="midi-input">MIDI input</label>
+        <select id="midi-input" value={settings.midiInput} onChange={(e) => app.updateSettings({ midiInput: e.currentTarget.value })}>
+          <option value="">None</option>
+          <option value="all">All inputs</option>
+          {ports.map((p) => (
+            <option key={p.id} value={p.id}>{p.name}</option>
+          ))}
+          {!known && <option value={settings.midiInput}>Last used (not connected)</option>}
+        </select>
+      </div>
+      <div class="field">
+        <label for="midi-channel">Send on channel</label>
+        <select id="midi-channel" value={settings.midiChannel} onChange={(e) => app.updateSettings({ midiChannel: Number(e.currentTarget.value) })}>
+          <option value={0}>As played</option>
+          {Array.from({ length: 16 }, (_, i) => (
+            <option key={i + 1} value={i + 1}>{i + 1}</option>
+          ))}
+        </select>
+      </div>
+      <p class="hint">
+        MIDI goes into the FM-1's MIDI IN, so each firmware reads it its own way; its manual says which channels it listens
+        on. M-VAVE's own firmware listens on channel 2.
+      </p>
+      {settings.midiInput && !app.midi.granted && (
+        <button type="button" class="button ghost" onClick={() => void app.connectMidi()}>Connect MIDI</button>
+      )}
+    </section>
   );
 }
