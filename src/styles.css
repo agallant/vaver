@@ -353,8 +353,9 @@ button { font: inherit; color: inherit; }
 }
 .key.white.down { background: linear-gradient(180deg, #c8c4bb, #dedad1); }
 .key.black.down { background: linear-gradient(180deg, #0a0b0d, #1c1d21); }
-.key-name { color: #8e8a82; font-size: 0.6rem; }
-.key-hint { opacity: 0.75; }
+.key-name { color: #4f4c46; font-size: 0.6rem; }
+.key.white .key-hint { color: #3f3c37; }
+.key.black .key-hint { color: #c3c8d0; }
 
 /* Phones in landscape, tablets and desktops: the FM-1's own layout. */
 @media (min-aspect-ratio: 5/4) and (min-width: 560px) {
