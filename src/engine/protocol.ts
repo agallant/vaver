@@ -56,7 +56,8 @@ export type ToWorklet =
    */
   | { type: "cancel"; seq: number }
   /** The page has taken the boot of this seq: the firmware it replaced can go. */
-  | { type: "commit"; seq: number };
+  | { type: "commit"; seq: number }
+  | { type: "record"; on: boolean };
 
 export interface JitStats {
   regions: number;
@@ -89,6 +90,8 @@ export type FromWorklet =
   | FrameMessage
   | { type: "booted"; seq: number; base: Uint8Array; flash: Uint8Array }
   | { type: "flash-changed"; seq: number }
+  /** Recorded audio, while recording: 16-bit stereo, interleaved. */
+  | { type: "audio"; pcm: Int16Array; last?: boolean }
   | { type: "snapshot"; seq: number; request?: number; flash?: Uint8Array; unavailable?: boolean; error?: string }
   | { type: "error"; seq?: number; fatal?: boolean; message: string }
   /** A finished boot was given up: `restored` is the seq running again, or null for none. */

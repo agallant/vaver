@@ -172,6 +172,14 @@ button { font: inherit; color: inherit; }
 .dot.booting, .dot.starting { background: var(--warn); }
 .dot.error { background: var(--danger); }
 .chip.hold { margin-right: 0.25rem; }
+.icon-button.rec { color: #ff6b6b; }
+.icon-button.rec:disabled { color: #5b606b; cursor: default; }
+.chip.recording {
+  display: inline-flex; align-items: center; gap: 0.35rem;
+  border-color: #ff6b6b; background: #3a1618; color: #ffd0d0;
+  font-variant-numeric: tabular-nums;
+}
+.chip.recording .icon { color: #ff6b6b; }
 .offline { color: var(--warn); display: grid; place-items: center; width: 32px; }
 
 .stage {

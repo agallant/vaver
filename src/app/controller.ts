@@ -61,6 +61,8 @@ export interface AppState {
   savedAt: number;
   /** Taps latch the panel's buttons and keys. */
   hold: boolean;
+  /** When the current recording started, or 0. */
+  recordingSince: number;
 }
 
 interface Switch {
@@ -143,6 +145,7 @@ export class Controller {
       online: navigator.onLine,
       savedAt: 0,
       hold: false,
+      recordingSince: 0,
     });
     this.engine = new Engine({
       state: (engine, detail) => this.store.set({ engine, engineDetail: detail ?? "" }),
@@ -150,6 +153,7 @@ export class Controller {
       // Also when the switch that started the failed boot has already been overtaken.
       restored: () => this.reconcile(),
       stats: (stats) => this.store.set({ stats }),
+      recordingFull: () => void this.stopRecording(true),
     });
     this.midi = new MidiIn((bytes) => this.engine.midi(bytes));
     addEventListener("online", () => {
@@ -256,6 +260,37 @@ export class Controller {
 
   dismissToast(): void {
     this.store.set({ toast: null });
+  }
+
+  /** Start recording what plays. Call from a gesture. */
+  startRecording(): void {
+    if (!this.engine.running) {
+      this.toast("Start a firmware first, then record.");
+      return;
+    }
+    this.engine.startRecording();
+    this.store.set({ recordingSince: Date.now() });
+  }
+
+  /** Stop recording and save the WAV file (and offer to share it where the device can). */
+  async stopRecording(full = false): Promise<void> {
+    const wav = await this.engine.stopRecording();
+    this.store.set({ recordingSince: 0 });
+    if (!wav) return;
+    const cur = this.state.current;
+    const stamp = new Date().toISOString().slice(0, 19).replace(/[T:]/g, "-");
+    const name = `${fileStem(cur?.name ?? "vaver")}-${stamp}.wav`;
+    const file = new File([wav], name, { type: "audio/wav" });
+    const prefix = full ? "The recording reached its 10-minute limit and was saved" : "Recording saved";
+    if (navigator.canShare?.({ files: [file] })) {
+      this.toast(`${prefix}. Share it to another app, or save it to Files.`, "info", {
+        label: "Share",
+        run: () => void navigator.share({ files: [file], title: name }).catch(() => downloadFile(file, name)),
+      });
+    } else {
+      downloadFile(file, name);
+      this.toast(`${prefix} as ${name}.`);
+    }
   }
 
   setHold(hold: boolean): void {

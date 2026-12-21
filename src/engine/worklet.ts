@@ -88,6 +88,11 @@ const QUIET_MS = 250;
 /** Give up on a requested snapshot of a firmware that never stops writing. */
 const SNAPSHOT_GIVE_UP_MS = 1500;
 
+/** Recorded frames sent to the page at a time (a quarter second at 44.1 kHz). */
+const RECORD_CHUNK = 11025;
+
+const toPcm = (v: number): number => (v >= 1 ? 32767 : v <= -1 ? -32768 : Math.round(v * 32767));
+
 interface SnapshotRequest {
   request?: number;
   pause?: boolean;
@@ -125,6 +130,9 @@ class Fm1Processor extends Processor {
     x: CoreExports; seq: number; mhz: number; jit: JitStats; budget: number; playing: boolean;
     paused: boolean; flashRevision: number; observedRevision: number; lastMs: number; lastStarved: number;
   } | null = null;
+  /** While recording: interleaved 16-bit frames, sent on when a quarter second is full. */
+  private recording: Int16Array | null = null;
+  private recorded = 0;
 
   constructor() {
     super();
@@ -168,6 +176,17 @@ class Fm1Processor extends Processor {
     }
     if (m.type === "commit") {
       if (this.seq === m.seq) this.previous = null;
+      return;
+    }
+    if (m.type === "record") {
+      if (m.on) {
+        this.recording = new Int16Array(RECORD_CHUNK * 2);
+        this.recorded = 0;
+      } else {
+        this.flushRecording();
+        this.recording = null;
+        this.post({ type: "audio", pcm: new Int16Array(0), last: true });
+      }
       return;
     }
     if (m.type === "stop") {
@@ -367,6 +386,7 @@ class Fm1Processor extends Processor {
     }
     left.set(views.l);
     out[1]?.set(views.r);
+    if (this.recording) this.record(views.l, views.r);
     if (have > 0 && !this.playing) {
       // Once audio plays, cap a quantum at 1.5 quanta of emulated time, so a firmware that
       // stalls does not hold the audio thread.
@@ -377,6 +397,24 @@ class Fm1Processor extends Processor {
     this.busy += now() - t0;
     if (this.reportFrames >= sampleRate / 30) this.report(x);
     return true;
+  }
+
+  private record(l: Float32Array, r: Float32Array): void {
+    for (let i = 0; i < l.length; i++) {
+      const buf = this.recording!;
+      const o = this.recorded * 2;
+      buf[o] = toPcm(l[i]!);
+      buf[o + 1] = toPcm(r[i]!);
+      if (++this.recorded === RECORD_CHUNK) this.flushRecording();
+    }
+  }
+
+  private flushRecording(): void {
+    if (!this.recording || this.recorded === 0) return;
+    const pcm = this.recorded === RECORD_CHUNK ? this.recording : this.recording.slice(0, this.recorded * 2);
+    this.post({ type: "audio", pcm }, [pcm.buffer]);
+    this.recording = new Int16Array(RECORD_CHUNK * 2);
+    this.recorded = 0;
   }
 
   private report(x: CoreExports): void {

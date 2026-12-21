@@ -2,6 +2,7 @@
 // firmwares, input, and the frames and saves that come back.
 import wasmUrl from "./core/fm1_web.wasm?url";
 import workletUrl from "./worklet.ts?worker&url";
+import { Recording } from "./recorder";
 import { changedSectors, packSectors, type Sector } from "../storage/flash";
 import { LED_COUNT, POT_REST, type FrameMessage, type FromWorklet, type ToWorklet } from "./protocol";
 
@@ -35,6 +36,8 @@ export interface EngineEvents {
   /** A boot failed and the firmware the worklet still runs is the running one again. */
   restored(): void;
   stats(stats: EngineStats): void;
+  /** A recording reached its length limit and stopped by itself. */
+  recordingFull(): void;
 }
 
 type FrameListener = (frame: FrameMessage) => void;
@@ -95,6 +98,9 @@ export class Engine {
   private cancelled = new Set<number>();
   private statWindow = { started: 0, busy: 0, emulated: 0, starved: 0 };
   private _state: EngineState = "idle";
+  private recording: Recording | null = null;
+  private recordingDone: ((wav: Blob | null) => void) | null = null;
+  private fullNotified = false;
   pot = POT_REST;
 
   constructor(private readonly events: EngineEvents) {
@@ -222,6 +228,49 @@ export class Engine {
       if (replaced) this.events.restored();
       throw error instanceof Error ? error : new Error(message);
     }
+  }
+
+  get isRecording(): boolean {
+    return this.recording !== null && this.recordingDone === null;
+  }
+
+  /** Start recording the output (it carries on across firmware changes). */
+  startRecording(): void {
+    if (!this.ctx || !this.node || this.recording) return;
+    this.recording = new Recording(this.ctx.sampleRate);
+    this.fullNotified = false;
+    this.send({ type: "record", on: true });
+  }
+
+  /** Stop recording; the WAV file of everything recorded, or null if nothing was. */
+  stopRecording(): Promise<Blob | null> {
+    if (!this.recording) return Promise.resolve(null);
+    if (!this.recordingDone) {
+      this.send({ type: "record", on: false });
+    }
+    return new Promise((resolve) => {
+      const previous = this.recordingDone;
+      this.recordingDone = (wav) => {
+        previous?.(wav);
+        resolve(wav);
+      };
+    });
+  }
+
+  private onAudio(pcm: Int16Array, last: boolean): void {
+    const rec = this.recording;
+    if (!rec) return;
+    if (!last) {
+      if (!rec.add(pcm) && !this.fullNotified) {
+        this.fullNotified = true;
+        this.events.recordingFull();
+      }
+      return;
+    }
+    this.recording = null;
+    const done = this.recordingDone;
+    this.recordingDone = null;
+    done?.(rec.seconds > 0 ? rec.toWav() : null);
   }
 
   /** Stop the firmware (keeping the audio output). */
@@ -405,6 +454,9 @@ export class Engine {
         return;
       }
       case "flash-changed":
+        return;
+      case "audio":
+        this.onAudio(m.pcm, m.last === true);
         return;
       case "error": {
         if (m.seq !== undefined) this.sent.delete(m.seq);

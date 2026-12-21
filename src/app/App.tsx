@@ -38,6 +38,7 @@ export function App({ app }: { app: Controller }) {
             <span class="visually-hidden">Offline</span>
           </span>
         )}
+        <RecordButton app={app} />
         <button
           type="button"
           class={`chip hold${hold ? " on" : ""}`}
@@ -83,6 +84,31 @@ export function App({ app }: { app: Controller }) {
       {!sheet && <Toaster app={app} />}
       <DropTarget app={app} />
     </div>
+  );
+}
+
+function RecordButton({ app }: { app: Controller }) {
+  const since = useStore(app.store, (s) => s.recordingSince);
+  const running = useStore(app.store, (s) => s.engine === "running");
+  const [, tick] = useState(0);
+  useEffect(() => {
+    if (!since) return;
+    const timer = setInterval(() => tick((t) => t + 1), 500);
+    return () => clearInterval(timer);
+  }, [since]);
+  if (!since) {
+    return (
+      <button type="button" class="icon-button rec" aria-label="Record to a WAV file" disabled={!running} onClick={() => app.startRecording()}>
+        <Icon name="record" />
+      </button>
+    );
+  }
+  const s = Math.floor((Date.now() - since) / 1000);
+  const time = `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+  return (
+    <button type="button" class="chip recording" aria-label={`Stop recording (${time})`} onClick={() => void app.stopRecording()}>
+      <Icon name="stop" size={16} /> <span aria-hidden="true">{time}</span>
+    </button>
   );
 }
 
