@@ -15,11 +15,19 @@ const FIELDS = [
 const r = await fetch(URL_);
 if (!r.ok) throw new Error(`${URL_}: ${r.status}`);
 const source = await r.json();
-const firmwares = source.firmwares.map((f) => Object.fromEntries(FIELDS.filter((k) => f[k] !== undefined).map((k) => [k, f[k]])));
+// Keep only the known fields, as plain values: the file is someone else's data.
+const plain = (v) => typeof v === "string" || typeof v === "boolean" || (typeof v === "number" && Number.isFinite(v));
+if (!Array.isArray(source.firmwares)) throw new Error("unexpected catalog shape");
+const firmwares = source.firmwares
+  .filter((f) => f && typeof f.id === "string" && /^[\w.-]+$/.test(f.id) && typeof f.name === "string")
+  .map((f) => Object.fromEntries(FIELDS.filter((k) => plain(f[k])).map((k) => [k, f[k]])));
+const skipped = Object.fromEntries(
+  Object.entries(source.skipped ?? {}).filter(([k, v]) => /^[\w.-]+$/.test(k) && typeof v === "string"),
+);
 const out = {
   source: `fm1-emu ${COMMIT.slice(0, 12)} web/firmwares.json (MIT)`,
-  default: source.default ?? "felucca",
-  skipped: source.skipped ?? {},
+  default: typeof source.default === "string" ? source.default : "felucca",
+  skipped,
   firmwares,
 };
 writeFileSync(new URL("../public/catalog.json", import.meta.url), `${JSON.stringify(out)}\n`);
