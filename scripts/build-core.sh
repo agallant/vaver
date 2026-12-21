@@ -27,5 +27,6 @@ git -C "$WORK/fm1-emu" checkout -q FETCH_HEAD
 
 cp "$WORK/fm1-emu/target/wasm/wasm32-unknown-unknown/release/fm1_web.wasm" "$ROOT/src/engine/core/fm1_web.wasm"
 cp "$WORK/fm1-emu/LICENSE" "$ROOT/src/engine/core/LICENSE"
-echo "$COMMIT" > "$ROOT/src/engine/core/COMMIT"
+# The commit built, not a branch or tag name that may move later.
+git -C "$WORK/fm1-emu" rev-parse HEAD > "$ROOT/src/engine/core/COMMIT"
 ls -l "$ROOT/src/engine/core/fm1_web.wasm"

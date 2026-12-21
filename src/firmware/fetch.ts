@@ -96,15 +96,26 @@ export async function fetchPackage(entry: CatalogEntry, fetchFn: FetchFn = fetch
     for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
     return { bytes, url: entry.installer };
   }
+  // A source that fails (offline host, too large) is one failed attempt: try the rest, and
+  // report the first failure only if none of them has the package.
+  let failure: Error | null = null;
+  const attempt = async (url: string): Promise<Uint8Array | null> => {
+    try {
+      return await get(url, fetchFn, progress);
+    } catch (e) {
+      failure ??= e instanceof Error ? e : new Error(String(e));
+      return null;
+    }
+  };
   const pkg = entry.package && httpsUrl(entry.package);
   if (pkg) {
-    const bytes = await get(pkg, fetchFn, progress);
+    const bytes = await attempt(pkg);
     if (bytes) return { bytes, url: pkg };
   }
   if (entry.hub) {
     const now = await hubPackage(entry.hub, fetchFn);
     if (now && now.url !== pkg) {
-      const bytes = await get(now.url, fetchFn, progress);
+      const bytes = await attempt(now.url);
       if (bytes) return { bytes, url: now.url, ...(now.version ? { version: now.version } : {}) };
     }
   }
@@ -112,7 +123,7 @@ export async function fetchPackage(entry: CatalogEntry, fetchFn: FetchFn = fetch
     try {
       const m = (await (await fetchFn(entry.manifest)).json()) as { package?: string; file?: string };
       const url = httpsUrl(m.package ?? m.file, entry.manifest);
-      const bytes = url ? await get(url, fetchFn, progress) : null;
+      const bytes = url ? await attempt(url) : null;
       if (url && bytes) return { bytes, url };
     } catch {
       // fall through to the installer page
@@ -122,6 +133,7 @@ export async function fetchPackage(entry: CatalogEntry, fetchFn: FetchFn = fetch
     const found = await fromInstaller(entry.installer, fetchFn, progress);
     if (found) return found;
   }
+  if (failure) throw failure;
   throw new Error(`${entry.name}'s package is no longer where the catalog says. Try again later, or download it from ${entry.repo} and open the file.`);
 }
 

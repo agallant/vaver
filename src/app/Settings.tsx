@@ -61,34 +61,40 @@ export function Settings({ app }: { app: Controller }) {
         )}
       </section>
 
-      {current && (
-        <section aria-labelledby="s-saves">
-          <h3 id="s-saves">Saved work</h3>
-          <p class="hint">
-            Patterns, patches and settings that {current.name} saves are kept on this device automatically
-            ({savedAt ? `last saved ${ago(savedAt)}` : "nothing saved yet"}). Back them up to keep a copy, or to move them to another device,
-            fm1-emu or its DAW plugin.
-          </p>
-          <label class="check">
-            <input type="checkbox" checked={withFirmware} onChange={(e) => setWithFirmware(e.currentTarget.checked)} />
-            Include the firmware in the backup
-          </label>
-          <div class="row">
-            <button type="button" class="button" onClick={() => void app.exportBackup(withFirmware)}>Export backup</button>
-            <button type="button" class="button ghost" onClick={() => backup.current?.click()}>Import backup</button>
-            <input
-              ref={backup}
-              type="file"
-              class="visually-hidden"
-              tabIndex={-1}
-              aria-hidden="true"
-              onChange={(e) => {
-                const f = e.currentTarget.files?.[0];
-                e.currentTarget.value = "";
-                if (f) void app.importBackup(f);
-              }}
-            />
-          </div>
+      <section aria-labelledby="s-saves">
+        <h3 id="s-saves">Saved work</h3>
+        {current ? (
+          <>
+            <p class="hint">
+              Patterns, patches and settings that {current.name} saves are kept on this device automatically
+              ({savedAt ? `last saved ${ago(savedAt)}` : "nothing saved yet"}). Back them up to keep a copy, or to move them to another device,
+              fm1-emu or its DAW plugin.
+            </p>
+            <label class="check">
+              <input type="checkbox" checked={withFirmware} onChange={(e) => setWithFirmware(e.currentTarget.checked)} />
+              Include the firmware in the backup
+            </label>
+          </>
+        ) : (
+          <p class="hint">Restore a .fm1save backup from Vaver or fm1-emu. One that includes its firmware needs nothing else.</p>
+        )}
+        <div class="row">
+          {current && <button type="button" class="button" onClick={() => void app.exportBackup(withFirmware)}>Export backup</button>}
+          <button type="button" class={`button${current ? " ghost" : ""}`} onClick={() => backup.current?.click()}>Import backup</button>
+          <input
+            ref={backup}
+            type="file"
+            class="visually-hidden"
+            tabIndex={-1}
+            aria-hidden="true"
+            onChange={(e) => {
+              const f = e.currentTarget.files?.[0];
+              e.currentTarget.value = "";
+              if (f) void app.importBackup(f);
+            }}
+          />
+        </div>
+        {current && (
           <div class="row">
             {confirmErase ? (
               <>
@@ -100,8 +106,8 @@ export function Settings({ app }: { app: Controller }) {
               <button type="button" class="button ghost danger-text" onClick={() => setConfirmErase(true)}>Erase saved work…</button>
             )}
           </div>
-        </section>
-      )}
+        )}
+      </section>
 
       <section aria-labelledby="s-sound">
         <h3 id="s-sound">Sound</h3>

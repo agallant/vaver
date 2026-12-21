@@ -151,6 +151,7 @@ function DeviceList({ app, entries, onBrowse }: { app: Controller; entries: Libr
 
 function CatalogList({ app }: { app: Controller }) {
   const catalog = useStore(app.store, (s) => s.catalog);
+  const catalogFailed = useStore(app.store, (s) => s.catalogFailed);
   const hub = useStore(app.store, (s) => s.hub);
   const library = useStore(app.store, (s) => s.library);
   const downloads = useStore(app.store, (s) => s.downloads);
@@ -167,6 +168,14 @@ function CatalogList({ app }: { app: Controller }) {
   const newCount = useMemo(() => catalog?.firmwares.filter((f) => f.untested).length ?? 0, [catalog]);
   const owned = useMemo(() => new Map(library.filter((e) => e.catalogId).map((e) => [e.catalogId!, e])), [library]);
 
+  if (!catalog && catalogFailed) {
+    return (
+      <div class="empty">
+        <p>The firmware list did not load.</p>
+        <button type="button" class="button" onClick={() => void app.loadCatalog()}>Try again</button>
+      </div>
+    );
+  }
   if (!catalog) return <p class="empty">Loading the firmware list…</p>;
   return (
     <div class="catalog">

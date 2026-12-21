@@ -137,7 +137,7 @@ class Fm1Processor extends Processor {
     if (m.type === "stop") {
       ++this.bootToken;
       this.x = null;
-      this.snapshots = [];
+      this.dropSnapshots();
       return;
     }
     const x = this.x;
@@ -153,7 +153,11 @@ class Fm1Processor extends Processor {
       case "pause": this.paused = true; break;
       case "resume": this.paused = false; break;
       case "snapshot":
-        if (m.seq !== this.seq) return;
+        if (m.seq !== this.seq) {
+          // Asked of a firmware that is no longer running: answer, so the page does not wait.
+          this.post({ type: "snapshot", seq: m.seq, request: m.request, unavailable: true, error: "The firmware changed." });
+          return;
+        }
         this.snapshots.push({ request: m.request, pause: m.pause, started: now() });
         this.flushSnapshots();
         break;
@@ -200,7 +204,7 @@ class Fm1Processor extends Processor {
     this.busy = 0;
     this.lastMs = 0;
     this.lastStarved = 0;
-    this.snapshots = [];
+    this.dropSnapshots();
     this.flashRevision = this.observedRevision = x.fm1_flash_revision();
     this.flashChangedAt = this.lastSnapshot = now();
     const len = x.fm1_flash_len();
@@ -219,16 +223,24 @@ class Fm1Processor extends Processor {
     return revision;
   }
 
+  /** Answer every waiting snapshot request with "unavailable", and forget them. */
+  private dropSnapshots(): void {
+    for (const req of this.snapshots.splice(0)) {
+      if (req.request !== undefined) this.post({ type: "snapshot", seq: this.seq, request: req.request, unavailable: true });
+    }
+  }
+
   private flushSnapshots(): void {
     const x = this.x;
     if (!x) return;
     this.observeFlash(x);
-    const quiet = now() - this.flashChangedAt >= QUIET_MS || x.fm1_halted() !== 0;
+    // Paused, the firmware cannot write, and process() does not run to retry later.
+    const quiet = this.paused || now() - this.flashChangedAt >= QUIET_MS || x.fm1_halted() !== 0;
     const busy = x.fm1_flash_busy() !== 0;
     const pending = this.snapshots.splice(0);
     for (const req of pending) {
       if (busy || !quiet) {
-        if (req.request !== undefined && now() - req.started >= SNAPSHOT_GIVE_UP_MS) {
+        if (req.request !== undefined && (this.paused || now() - req.started >= SNAPSHOT_GIVE_UP_MS)) {
           // A firmware that never stops writing must not block switching away: keep its last
           // stable save rather than a possibly half-written sector.
           if (req.pause) this.paused = true;
@@ -259,9 +271,7 @@ class Fm1Processor extends Processor {
       have = x.fm1_render(n, this.budget);
     } catch (err) {
       this.x = null;
-      for (const req of this.snapshots.splice(0)) {
-        this.post({ type: "snapshot", seq: this.seq, request: req.request, unavailable: true });
-      }
+      this.dropSnapshots();
       this.post({ type: "error", seq: this.seq, fatal: true, message: `The emulator stopped: ${String(err)}` });
       return true;
     }

@@ -1,9 +1,14 @@
-// Renders the PNG icons from public/icons/icon.svg with the browser Playwright drives.
-//   node scripts/icons.mjs
+// Renders the PNG icons from public/icons/icon.svg with the browser Playwright drives. Only
+// needed after changing icon.svg: the PNGs are committed, so builds do not run this.
+//
+// Playwright is deliberately not a dependency of the app. Install it on its own, once:
+//   npm install --prefix /tmp/vaver-icons playwright
+//   npx --prefix /tmp/vaver-icons playwright install chromium
+// then run, from the repo:
+//   NODE_PATH=/tmp/vaver-icons/node_modules node scripts/icons.mjs
 import { readFileSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 
-// Playwright is not a dependency: use the copy installed with the browser (see README).
 const { chromium } = createRequire(import.meta.url)("playwright");
 
 const svg = readFileSync(new URL("../public/icons/icon.svg", import.meta.url), "utf8");

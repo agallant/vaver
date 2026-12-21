@@ -64,6 +64,10 @@ describe(".fm1save backups", () => {
   it("rejects other files", () => {
     expect(() => parseSave("not json")).toThrow(/not a Vaver or fm1-emu backup/);
     expect(() => parseSave(JSON.stringify({ format: "other" }))).toThrow();
+    expect(() => parseSave("null")).toThrow(/not a Vaver or fm1-emu backup/);
+    expect(() => parseSave("[]")).toThrow(/not a Vaver or fm1-emu backup/);
+    const nullSector = { format: "fm1-emulator-save", version: 1, name: "x", hash: "a".repeat(64), sectors: [null] };
+    expect(() => parseSave(JSON.stringify(nullSector))).toThrow(/not a Vaver or fm1-emu backup/);
     expect(() => parseSave(JSON.stringify({ format: "fm1-emulator-save", version: 1, name: "x", hash: "nope", sectors: [] }))).toThrow(/valid firmware/);
   });
 });

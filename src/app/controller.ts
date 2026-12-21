@@ -1,6 +1,6 @@
 // What the app does, apart from how it looks: the firmware library, booting, saving, and the
 // state the screens draw.
-import { Engine, type EngineState, type EngineStats } from "../engine/engine";
+import { BootCancelled, Engine, type EngineState, type EngineStats } from "../engine/engine";
 import {
   fetchHubCatalog, loadBundledCatalog, mergeHub, minMhzFor,
   type Catalog, type CatalogEntry,
@@ -43,6 +43,8 @@ export interface AppState {
   pending: LibraryEntry | null;
   library: LibraryEntry[];
   catalog: Catalog | null;
+  /** The firmware list could not be loaded (it can be retried). */
+  catalogFailed: boolean;
   hub: "idle" | "loading" | "live" | "offline";
   downloads: Record<string, Download>;
   stats: EngineStats | null;
@@ -64,7 +66,7 @@ export class Controller {
   readonly db = new Db();
   private toastId = 0;
   private saveRevisions = new Map<string, number>();
-  private saveQueue: Promise<void> = Promise.resolve();
+  private saveQueue: Promise<boolean> = Promise.resolve(true);
 
   constructor(readonly base: string) {
     this.store = new Store<AppState>({
@@ -75,6 +77,7 @@ export class Controller {
       pending: null,
       library: [],
       catalog: null,
+      catalogFailed: false,
       hub: "idle",
       downloads: {},
       stats: null,
@@ -95,7 +98,7 @@ export class Controller {
       void this.refreshHub();
     });
     addEventListener("offline", () => this.store.set({ online: false }));
-    addEventListener("pagehide", () => void this.engine.saveNow());
+    addEventListener("pagehide", () => void this.engine.saveNow().catch(() => {}));
   }
 
   get state(): AppState {
@@ -140,7 +143,9 @@ export class Controller {
     }
   }
 
-  private async loadCatalog(): Promise<void> {
+  /** Load the firmware list (again, after a failure). */
+  async loadCatalog(): Promise<void> {
+    this.store.set({ catalogFailed: false });
     try {
       let catalog = await loadBundledCatalog(this.base);
       const cached = await this.db.getValue<unknown>(HUB_CACHE).catch(() => undefined);
@@ -148,6 +153,7 @@ export class Controller {
       this.store.set({ catalog });
       void this.refreshHub();
     } catch (e) {
+      this.store.set({ catalogFailed: true });
       this.toast(`The firmware list did not load: ${errorText(e)}`, "error");
     }
   }
@@ -222,13 +228,15 @@ export class Controller {
       await unlocking;
       await this.boot(entry, bytes);
     } catch (e) {
+      // Stopped or replaced by another firmware before it started: nothing went wrong.
+      if (e instanceof BootCancelled) return;
       this.toast(errorText(e), "error");
     }
   }
 
   private async boot(entry: LibraryEntry, bytes: Uint8Array): Promise<void> {
     // Keep the current firmware's work before switching away from it.
-    if (this.engine.running) await this.engine.saveNow(true).catch(() => false);
+    if (this.engine.running) await this.engine.saveNow(true).catch(() => []);
     await this.saveQueue;
     const save = await this.db.getSave(entry.hash).catch(() => undefined);
     const catalogEntry = entry.catalogId ? this.catalogEntry(entry.catalogId) : undefined;
@@ -357,10 +365,27 @@ export class Controller {
       playedAt: previous?.playedAt ?? 0,
     };
     await this.db.addToLibrary(entry, bytes);
-    // A newer version replaces the old package (its saves stay, by the old package's hash).
+    // A newer version replaces the old package. Its saved work stays, by the old package's hash,
+    // but the new version starts without it (it may not even read the old layout), so say so.
     if (previous && previous.hash !== hash) {
+      const oldSave = await this.db.getSave(previous.hash).catch(() => undefined);
       const stillUsed = this.state.library.some((e) => e.hash === previous.hash && e.id !== id);
-      if (!stillUsed) await this.db.removePackage(previous.hash).catch(() => {});
+      if (oldSave?.sectors.length) {
+        // Keep the old version as a library entry of its own, so its work can still be played
+        // and exported.
+        const kept: LibraryEntry = {
+          ...previous,
+          id: `file:${previous.hash.slice(0, 16)}`,
+          name: `${previous.name}${previous.version ? ` ${previous.version}` : ""} (old version)`,
+          source: "file",
+        };
+        delete kept.catalogId;
+        await this.db.putEntry(kept).catch(() => {});
+        this.store.set((s) => ({ library: sortLibrary([...s.library.filter((e) => e.id !== kept.id), kept]) }));
+        this.toast(`${entry.name} ${entry.version} starts without the work saved in ${previous.version || "the old version"}. The old version stays in your library as "${kept.name}" to play or export it.`, "info");
+      } else if (!stillUsed) {
+        await this.db.removePackage(previous.hash).catch(() => {});
+      }
     }
     this.store.set((s) => ({ library: sortLibrary([...s.library.filter((e) => e.id !== id), entry]) }));
     return entry;
@@ -387,27 +412,71 @@ export class Controller {
       try {
         await this.db.putSave({ hash, sectors, revision, updatedAt });
         if (this.state.current?.hash === hash) this.store.set({ savedAt: updatedAt });
+        return true;
       } catch (e) {
         this.toast(`Your changes were not saved on this device (${errorText(e)}). Export a backup to keep them.`, "error");
+        return false;
       }
     });
   }
 
-  /** Save now, and download the current firmware's work as a .fm1save backup. */
+  /**
+   * Save the playing firmware's work on this device now. False (after saying why) if it could
+   * not be read or stored.
+   */
+  async saveAll(): Promise<boolean> {
+    if (this.engine.running) {
+      try {
+        await this.engine.saveNow();
+      } catch (e) {
+        this.toast(`Your latest changes could not be saved: ${errorText(e)}`, "error");
+        return false;
+      }
+    }
+    return this.saveQueue;
+  }
+
+  /** Take a new version of the app, once the current work is safely stored. */
+  async applyUpdate(update: () => void): Promise<void> {
+    if (await this.saveAll()) update();
+  }
+
+  /**
+   * Download the current firmware's work as a .fm1save backup, read from the running firmware
+   * (so it does not depend on this device's storage working).
+   */
   async exportBackup(includePackage: boolean): Promise<void> {
     const cur = this.state.current;
     if (!cur) return;
-    await this.engine.saveNow();
-    await this.saveQueue;
-    const save = await this.db.getSave(cur.hash);
-    const pkg = includePackage ? await this.db.getPackage(cur.hash) : undefined;
+    let sectors: Sector[];
+    try {
+      sectors = await this.engine.saveNow();
+    } catch (e) {
+      // Not running (or not answering): offer the last save kept on this device, named as such.
+      const save = await this.db.getSave(cur.hash).catch(() => undefined);
+      if (!save) {
+        this.toast(`The firmware's work could not be read: ${errorText(e)}`, "error");
+        return;
+      }
+      const when = new Date(save.updatedAt).toLocaleString();
+      this.toast(`The firmware's work could not be read now (${errorText(e)}).`, "error", {
+        label: `Export save from ${when}`,
+        run: () => void this.writeBackup(cur, save.sectors, includePackage, save.updatedAt),
+      });
+      return;
+    }
+    await this.writeBackup(cur, sectors, includePackage, Date.now());
+  }
+
+  private async writeBackup(cur: Current, sectors: Sector[], includePackage: boolean, at: number): Promise<void> {
+    const pkg = includePackage ? await this.db.getPackage(cur.hash).catch(() => undefined) : undefined;
     const text = exportSave({
       hash: cur.hash,
       name: [cur.name, cur.version].filter(Boolean).join(" "),
       package: pkg ?? null,
-      sectors: save?.sectors ?? [],
+      sectors,
     });
-    const stamp = new Date().toISOString().slice(0, 10);
+    const stamp = new Date(at).toISOString().slice(0, 10);
     downloadFile(new Blob([text], { type: "application/json" }), `${fileStem(cur.name)}-${stamp}.fm1save`);
   }
 

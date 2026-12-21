@@ -73,13 +73,14 @@ export function App({ app }: { app: Controller }) {
         )}
       </main>
 
-      <Sheet open={sheet === "library"} title="Firmware" onClose={close}>
+      {/* A modal sheet makes the rest of the page inert, so notifications go inside it. */}
+      <Sheet open={sheet === "library"} title="Firmware" onClose={close} overlay={<Toaster app={app} />}>
         <Library app={app} />
       </Sheet>
-      <Sheet open={sheet === "settings"} title="Settings" onClose={close}>
+      <Sheet open={sheet === "settings"} title="Settings" onClose={close} overlay={<Toaster app={app} />}>
         <Settings app={app} />
       </Sheet>
-      <Toaster app={app} />
+      {!sheet && <Toaster app={app} />}
       <DropTarget app={app} />
     </div>
   );

@@ -7,10 +7,12 @@ interface Props {
   title: string;
   onClose: () => void;
   children: ComponentChildren;
+  /** Shown over the sheet, still reachable while it is modal (notifications). */
+  overlay?: ComponentChildren;
 }
 
 /** A modal panel: a bottom sheet on phones, a side panel on wide screens. */
-export function Sheet({ open, title, onClose, children }: Props) {
+export function Sheet({ open, title, onClose, children, overlay }: Props) {
   const dialog = useRef<HTMLDialogElement>(null);
   useEffect(() => {
     const d = dialog.current;
@@ -23,7 +25,11 @@ export function Sheet({ open, title, onClose, children }: Props) {
       ref={dialog}
       class="sheet"
       aria-label={title}
-      onClose={onClose}
+      // The native close event also follows a close this component made because another sheet
+      // was chosen; only a close of the sheet still showing is the user's.
+      onClose={() => {
+        if (open) onClose();
+      }}
       onCancel={(e) => {
         e.preventDefault();
         onClose();
@@ -44,6 +50,7 @@ export function Sheet({ open, title, onClose, children }: Props) {
           <div class="sheet-content">{children}</div>
         </div>
       )}
+      {open && overlay}
     </dialog>
   );
 }

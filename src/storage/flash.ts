@@ -125,21 +125,25 @@ export const MAX_PACKAGE = 8 << 20;
 /** Read a .fm1save backup. The package hash is checked by the caller. */
 export function parseSave(text: string): SaveFile {
   if (text.length > 16 << 20) throw new Error("This backup is too large.");
-  let r: Record<string, unknown>;
+  const notBackup = () => new Error("This is not a Vaver or fm1-emu backup (.fm1save).");
+  const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
+  let parsed: unknown;
   try {
-    r = JSON.parse(text) as Record<string, unknown>;
+    parsed = JSON.parse(text);
   } catch {
-    throw new Error("This is not a Vaver or fm1-emu backup (.fm1save).");
+    throw notBackup();
   }
+  if (!isRecord(parsed)) throw notBackup();
+  const r = parsed;
   if (r.format !== SAVE_FORMAT || r.version !== 1 || typeof r.name !== "string" || r.name.length > 256 ||
       !Array.isArray(r.sectors) || r.sectors.length > MAX_SECTORS) {
-    throw new Error("This is not a Vaver or fm1-emu backup (.fm1save).");
+    throw notBackup();
   }
   if (typeof r.hash !== "string" || !/^[a-f0-9]{64}$/.test(r.hash)) throw new Error("The backup names no valid firmware.");
-  const sectors = (r.sectors as { at: unknown; data: unknown }[]).map((s) => ({
-    at: s.at as number,
-    data: fromBase64(s.data, SECTOR_SIZE),
-  }));
+  const sectors = (r.sectors as unknown[]).map((s) => {
+    if (!isRecord(s)) throw notBackup();
+    return { at: s.at as number, data: fromBase64(s.data, SECTOR_SIZE) };
+  });
   return {
     hash: r.hash,
     name: r.name,

@@ -68,6 +68,13 @@ class Holds {
     for (const id of [...this.latched]) this.toggleLatch(id);
   }
 
+  /** Forget latches after the engine has already let go of its keys. */
+  forgetLatched(): void {
+    if (!this.latched.size) return;
+    this.latched.clear();
+    this.changed();
+  }
+
   isDown(id: number): boolean {
     return this.pointers[id]! > 0 || this.latched.has(id);
   }
@@ -86,12 +93,16 @@ export function Device({ engine, running, screenLabel, keyHints, hold }: Props) 
   useEffect(() => {
     if (!hold) h.releaseLatched();
   }, [hold, h]);
+  useEffect(() => engine.onRelease(() => h.forgetLatched()), [engine, h]);
+  /** The pad pressed with Enter or Space, released when that key comes up or focus leaves. */
+  const keyPad = useRef<{ id: number; key: string } | null>(null);
+  const litCache = useRef(new Float32Array(LED_COUNT));
 
   // LEDs: written straight to the DOM, about 30 times a second, without re-rendering.
   useEffect(() => {
     const el = root.current;
     if (!el) return;
-    const lit = new Float32Array(LED_COUNT);
+    const lit = litCache.current;
     const nodes: (HTMLElement[] | undefined)[] = [];
     for (const n of el.querySelectorAll<HTMLElement>("[data-led]")) {
       const id = Number(n.dataset.led);
@@ -109,6 +120,8 @@ export function Device({ engine, running, screenLabel, keyHints, hold }: Props) 
 
   useEffect(() => {
     if (!running) {
+      // -1 differs from every LED value, so the next frame writes each LED again.
+      litCache.current.fill(-1);
       for (const n of root.current?.querySelectorAll<HTMLElement>("[data-led]") ?? []) n.style.setProperty("--lit", "0");
     }
   }, [running]);
@@ -172,9 +185,12 @@ export function Device({ engine, running, screenLabel, keyHints, hold }: Props) 
         return;
       }
       const target = e.currentTarget;
-      target.setPointerCapture(e.pointerId);
+      const pointerId = e.pointerId;
+      target.setPointerCapture(pointerId);
       h.press(id);
-      const end = () => {
+      // Each finger on the pad has its own listener: end only this one's press.
+      const end = (ev: PointerEvent) => {
+        if (ev.pointerId !== pointerId) return;
         h.release(id);
         target.removeEventListener("pointerup", end);
         target.removeEventListener("pointercancel", end);
@@ -188,12 +204,23 @@ export function Device({ engine, running, screenLabel, keyHints, hold }: Props) 
         e.preventDefault();
         e.stopPropagation();
         if (holdRef.current) h.toggleLatch(id);
-        else h.press(id);
+        else if (!keyPad.current) {
+          keyPad.current = { id, key: e.key };
+          h.press(id);
+        }
       }
     },
     onKeyUp: (e: TargetedKeyboardEvent<HTMLElement>) => {
-      if ((e.key === "Enter" || e.key === " ") && !holdRef.current) {
+      if (keyPad.current?.id === id && keyPad.current.key === e.key) {
         e.stopPropagation();
+        keyPad.current = null;
+        h.release(id);
+      }
+    },
+    // Focus moved away (Tab, or the window lost focus) before the key came up.
+    onBlur: () => {
+      if (keyPad.current?.id === id) {
+        keyPad.current = null;
         h.release(id);
       }
     },

@@ -37,6 +37,22 @@ export interface EngineEvents {
 
 type FrameListener = (frame: FrameMessage) => void;
 
+/** A boot that was stopped, or replaced by another, before it finished. */
+export class BootCancelled extends Error {
+  constructor() {
+    super("The firmware was switched before it started.");
+    this.name = "BootCancelled";
+  }
+}
+
+interface Snapshot {
+  flash: Uint8Array | null;
+  error?: string;
+}
+
+/** How long a hidden page keeps running to finish its last save before sound stops. */
+const HIDE_SAVE_MS = 2000;
+
 interface Session {
   seq: number;
   hash: string;
@@ -51,14 +67,18 @@ interface AudioSessionNavigator {
 export class Engine {
   private ctx: AudioContext | null = null;
   private node: AudioWorkletNode | null = null;
+  private nodeSetup: Promise<void> | null = null;
   private wasm: Promise<ArrayBuffer> | null = null;
   private seq = 0;
   private session: Session | null = null;
   private frameListeners = new Set<FrameListener>();
+  private releaseListeners = new Set<() => void>();
   private down = new Uint8Array(LED_COUNT);
-  private requests = new Map<number, (flash: Uint8Array | null) => void>();
+  private requests = new Map<number, (snapshot: Snapshot) => void>();
   private nextRequest = 1;
   private bootWaiters = new Map<number, { resolve: () => void; reject: (e: Error) => void }>();
+  /** Bumped by every boot and stop, so a boot that was overtaken knows to give up. */
+  private generation = 0;
   private statWindow = { started: 0, busy: 0, emulated: 0, starved: 0 };
   private _state: EngineState = "idle";
   pot = POT_REST;
@@ -105,18 +125,28 @@ export class Engine {
       try { nav.audioSession.type = "playback"; } catch { /* older Safari */ }
     }
     if (!this.ctx) {
-      const latencyHint = (localStorage.getItem("vaver.latency") as AudioContextLatencyCategory | null) ?? "interactive";
+      let latencyHint: AudioContextLatencyCategory = "interactive";
+      try {
+        latencyHint = (localStorage.getItem("vaver.latency") as AudioContextLatencyCategory | null) ?? "interactive";
+      } catch { /* storage blocked: keep the default */ }
       this.ctx = new AudioContext({ sampleRate: 44100, latencyHint });
     }
     const resumed = this.ctx.state === "running" ? Promise.resolve() : this.ctx.resume();
-    if (!this.node) {
+    // One setup for every caller, so two quick taps do not make two worklets.
+    if (!this.nodeSetup) {
       const ctx = this.ctx;
-      await ctx.audioWorklet.addModule(workletUrl);
-      const node = new AudioWorkletNode(ctx, "fm1", { numberOfInputs: 0, numberOfOutputs: 1, outputChannelCount: [2] });
-      node.port.onmessage = (e: MessageEvent<FromWorklet>) => this.receive(e.data);
-      node.connect(ctx.destination);
-      this.node = node;
+      this.nodeSetup = (async () => {
+        await ctx.audioWorklet.addModule(workletUrl);
+        const node = new AudioWorkletNode(ctx, "fm1", { numberOfInputs: 0, numberOfOutputs: 1, outputChannelCount: [2] });
+        node.port.onmessage = (e: MessageEvent<FromWorklet>) => this.receive(e.data);
+        node.connect(ctx.destination);
+        this.node = node;
+      })().catch((e: unknown) => {
+        this.nodeSetup = null;
+        throw e;
+      });
     }
+    await this.nodeSetup;
     await resumed;
   }
 
@@ -124,11 +154,18 @@ export class Engine {
     this.node?.port.postMessage(message, transfer);
   }
 
+  /**
+   * Boot a firmware. Rejects with BootCancelled when stopped or replaced by another boot before
+   * it started; the engine is then in the state the stop or the other boot left it in.
+   */
   async boot(req: BootRequest): Promise<void> {
+    const generation = ++this.generation;
+    this.cancelBoots();
     this.setState("starting");
     try {
       this.preload();
       const [wasm] = await Promise.all([this.wasm!, this.unlock()]);
+      if (generation !== this.generation) throw new BootCancelled();
       this.releaseAll();
       const seq = ++this.seq;
       this.session = { seq, hash: req.hash, name: req.name, base: null };
@@ -146,6 +183,7 @@ export class Engine {
       if (this.pot !== POT_REST) this.send({ type: "pot", value: this.pot });
       this.setState("running");
     } catch (error) {
+      if (error instanceof BootCancelled) throw error;
       const message = error instanceof Error ? error.message : String(error);
       this.setState("error", message);
       throw error instanceof Error ? error : new Error(message);
@@ -154,19 +192,28 @@ export class Engine {
 
   /** Stop the firmware (keeping the audio output). */
   stop(): void {
+    this.generation++;
+    this.cancelBoots();
     this.releaseAll();
     this.send({ type: "stop" });
     this.session = null;
+    for (const resolve of this.requests.values()) resolve({ flash: null, error: "The firmware stopped." });
+    this.requests.clear();
     this.setState("idle");
   }
 
+  private cancelBoots(): void {
+    for (const waiter of this.bootWaiters.values()) waiter.reject(new BootCancelled());
+    this.bootWaiters.clear();
+  }
+
   /**
-   * The firmware's flash now, once it has stopped writing (null if it never does). With
-   * `pause`, the emulator stops after taking it, ready to switch firmware.
+   * The firmware's flash now, once it has stopped writing (null, with the reason, if it never
+   * does). With `pause`, the emulator stops after taking it, ready to switch firmware.
    */
-  snapshot(pause = false): Promise<Uint8Array | null> {
+  snapshot(pause = false): Promise<Snapshot> {
     const s = this.session;
-    if (!s || !this.node) return Promise.resolve(null);
+    if (!s || !this.node) return Promise.resolve({ flash: null, error: "No firmware is playing." });
     const request = this.nextRequest++;
     return new Promise((resolve) => {
       this.requests.set(request, resolve);
@@ -174,13 +221,17 @@ export class Engine {
     });
   }
 
-  /** Save now: the firmware's flash as it is, kept as sectors. */
-  async saveNow(pause = false): Promise<boolean> {
+  /**
+   * Save now: the firmware's flash as it is, kept as sectors, which are also returned. Rejects
+   * when no current snapshot could be taken.
+   */
+  async saveNow(pause = false): Promise<Sector[]> {
     const s = this.session;
-    const flash = await this.snapshot(pause);
-    if (!s || !flash || !s.base) return false;
-    this.events.saved(s.hash, changedSectors(s.base, flash));
-    return true;
+    const { flash, error } = await this.snapshot(pause);
+    if (!s || !flash || !s.base) throw new Error(error ?? "The firmware's memory could not be read.");
+    const sectors = changedSectors(s.base, flash);
+    this.events.saved(s.hash, sectors);
+    return sectors;
   }
 
   key(id: number, down: boolean): void {
@@ -206,8 +257,16 @@ export class Engine {
     this.send({ type: "midi", bytes });
   }
 
+  /** Let go of every key and button (on hide, and when a firmware starts or stops). */
   releaseAll(): void {
     for (let id = 0; id < LED_COUNT; id++) if (this.down[id]) this.key(id, false);
+    for (const l of this.releaseListeners) l();
+  }
+
+  /** Be told when the engine has let go of everything, so latched controls can show it. */
+  onRelease(listener: () => void): () => void {
+    this.releaseListeners.add(listener);
+    return () => this.releaseListeners.delete(listener);
   }
 
   onFrame(listener: FrameListener): () => void {
@@ -219,8 +278,14 @@ export class Engine {
     if (!this.ctx) return;
     if (document.visibilityState === "hidden") {
       this.releaseAll();
-      if (this.session) void this.saveNow();
-      void this.ctx.suspend();
+      // Keep running until the last save is taken (it waits for the firmware to stop writing),
+      // then stop the sound if the page is still hidden.
+      const ctx = this.ctx;
+      const saved = this.session ? this.saveNow().catch(() => []) : Promise.resolve();
+      const deadline = new Promise((resolve) => setTimeout(resolve, HIDE_SAVE_MS));
+      void Promise.race([saved, deadline]).then(() => {
+        if (document.visibilityState === "hidden") void ctx.suspend();
+      });
     } else if (this.session) {
       void this.ctx.resume();
     }
@@ -245,7 +310,7 @@ export class Engine {
         if (m.request !== undefined) {
           const resolve = this.requests.get(m.request);
           this.requests.delete(m.request);
-          resolve?.(m.flash ?? null);
+          resolve?.({ flash: m.flash ?? null, error: m.error });
           return;
         }
         // An automatic save, after the firmware wrote flash and went quiet.

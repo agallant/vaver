@@ -50,8 +50,8 @@ export function Encoder({ label, size = "small", onTurn }: EncoderProps) {
             turn(clicks);
           }
         }}
-        onPointerUp={() => { drag.current = null; }}
-        onPointerCancel={() => { drag.current = null; }}
+        onPointerUp={(e) => { if (drag.current?.id === e.pointerId) drag.current = null; }}
+        onPointerCancel={(e) => { if (drag.current?.id === e.pointerId) drag.current = null; }}
         onWheel={(e) => {
           e.preventDefault();
           wheel.current -= e.deltaY;
@@ -111,8 +111,8 @@ export function Pot({ label, value, max, onChange }: PotProps) {
           if (!d || d.id !== e.pointerId) return;
           set(d.start + (e.clientX - d.x + d.y - e.clientY) * 4);
         }}
-        onPointerUp={() => { drag.current = null; }}
-        onPointerCancel={() => { drag.current = null; }}
+        onPointerUp={(e) => { if (drag.current?.id === e.pointerId) drag.current = null; }}
+        onPointerCancel={(e) => { if (drag.current?.id === e.pointerId) drag.current = null; }}
         onWheel={(e) => {
           e.preventDefault();
           set(value - e.deltaY);
