@@ -59,6 +59,8 @@ export interface AppState {
 }
 
 const HUB_CACHE = "hub-catalog";
+/** How long a taken update has to reload the page before the paused firmware plays on. */
+const UPDATE_RELOAD_MS = 10000;
 
 export class Controller {
   readonly store: Store<AppState>;
@@ -67,6 +69,8 @@ export class Controller {
   private toastId = 0;
   private saveRevisions = new Map<string, number>();
   private saveQueue: Promise<boolean> = Promise.resolve(true);
+  /** The most recently queued save, so a caller can await its own write rather than the tail. */
+  private lastPersist: Promise<boolean> = Promise.resolve(true);
   /** Bumped by every firmware switch and stop, so a switch that was overtaken stops there. */
   private switchToken = 0;
   /** Bumped by every stop, so a play still loading its package does not start after one. */
@@ -433,7 +437,7 @@ export class Controller {
   // ------------------------------------------------------------------ saved work
 
   private persist(hash: string, sectors: Sector[]): void {
-    this.saveQueue = this.saveQueue.then(async () => {
+    this.lastPersist = this.saveQueue = this.saveQueue.then(async () => {
       const revision = (this.saveRevisions.get(hash) ?? 0) + 1;
       this.saveRevisions.set(hash, revision);
       const updatedAt = Date.now();
@@ -454,23 +458,35 @@ export class Controller {
    * nothing it writes later is lost), and resumes if saving failed.
    */
   async saveAll(pause = false): Promise<boolean> {
+    const token = this.switchToken;
+    let own: Promise<boolean> = this.saveQueue;
     if (this.engine.running) {
       try {
         await this.engine.saveNow(pause);
+        // saveNow queued this call's write synchronously: wait for that one, not a later one.
+        own = this.lastPersist;
       } catch (e) {
-        if (pause) this.engine.resume();
+        if (pause && token === this.switchToken) this.engine.resume();
         this.toast(`Your latest changes could not be saved: ${errorText(e)}`, "error");
         return false;
       }
     }
-    const stored = await this.saveQueue;
-    if (!stored && pause) this.engine.resume();
+    const stored = await own;
+    // A switch that started meanwhile owns the pause now; leave it to that switch.
+    if (!stored && pause && token === this.switchToken) this.engine.resume();
     return stored;
   }
 
   /** Take a new version of the app, once the current work is safely stored (and frozen). */
   async applyUpdate(update: () => void): Promise<void> {
-    if (await this.saveAll(true)) update();
+    if (!(await this.saveAll(true))) return;
+    const token = this.switchToken;
+    update();
+    // The new version reloads the page. If it has not after a while, play on rather than stay
+    // silent (the offer stays, to try again).
+    setTimeout(() => {
+      if (token === this.switchToken) this.engine.resume();
+    }, UPDATE_RELOAD_MS);
   }
 
   /**
