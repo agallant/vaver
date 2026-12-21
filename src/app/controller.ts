@@ -369,9 +369,17 @@ export class Controller {
     // version with saved work is kept as a library entry of its own, written in the same
     // transaction as its replacement, to play or export that work.
     const replaced = previous && previous.hash !== hash ? previous : undefined;
-    const oldSave = replaced ? await this.db.getSave(replaced.hash).catch(() => undefined) : undefined;
+    let hasWork = false;
+    if (replaced) {
+      // The old version may be playing with work not yet stored: store it first. If that fails,
+      // or the stored work cannot be read, keep the old version rather than risk losing it.
+      const flushed = this.engine.running?.hash === replaced.hash ? await this.saveAll() : true;
+      await this.saveQueue;
+      const oldSave = await this.db.getSave(replaced.hash).then((v) => v ?? null, () => undefined);
+      hasWork = !flushed || oldSave === undefined || (oldSave?.sectors.length ?? 0) > 0;
+    }
     let kept: LibraryEntry | undefined;
-    if (replaced && oldSave?.sectors.length) {
+    if (replaced && hasWork) {
       kept = {
         ...replaced,
         id: `file:${replaced.hash.slice(0, 16)}`,
