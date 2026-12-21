@@ -58,6 +58,13 @@ export interface AppState {
   hold: boolean;
 }
 
+interface Switch {
+  /** Throws BootCancelled once the switch has been overtaken. */
+  current(): void;
+  /** Await this, or BootCancelled as soon as the switch is overtaken. */
+  wait<T>(p: Promise<T>): Promise<T>;
+}
+
 const HUB_CACHE = "hub-catalog";
 /** How long a taken update has to reload the page before the paused firmware plays on. */
 const UPDATE_RELOAD_MS = 10000;
@@ -73,8 +80,8 @@ export class Controller {
   private lastPersist: Promise<boolean> = Promise.resolve(true);
   /** Bumped by every firmware switch and stop, so a switch that was overtaken stops there. */
   private switchToken = 0;
-  /** Bumped by every stop, so a play still loading its package does not start after one. */
-  private stopCount = 0;
+  /** Rejects the waits of the switch in progress, when a stop or a newer switch overtakes it. */
+  private cancelSwitch: (() => void) | null = null;
 
   constructor(readonly base: string) {
     this.store = new Store<AppState>({
@@ -229,13 +236,13 @@ export class Controller {
 
   /** Play a library entry. Call from a user gesture. */
   async play(entry: LibraryEntry): Promise<void> {
-    const stops = this.stopCount;
+    const sw = this.beginSwitch();
     const unlocking = this.engine.unlock().catch(() => {});
     try {
-      const bytes = await this.db.getPackage(entry.hash);
+      const bytes = await sw.wait(this.db.getPackage(entry.hash));
       if (!bytes) throw new Error(`${entry.name} is no longer on this device. Download it again from the library.`);
-      await unlocking;
-      await this.boot(entry, bytes, stops);
+      await sw.wait(unlocking);
+      await this.boot(entry, bytes, sw);
     } catch (e) {
       // Stopped or replaced by another firmware before it started: nothing went wrong.
       if (e instanceof BootCancelled) return;
@@ -243,18 +250,36 @@ export class Controller {
     }
   }
 
-  private async boot(entry: LibraryEntry, bytes: Uint8Array, stops: number): Promise<void> {
+  /**
+   * Start a firmware switch, overtaking any switch in progress. Its `wait` settles a wait at once
+   * (with BootCancelled) when a stop or a newer switch overtakes it.
+   */
+  private beginSwitch(): Switch {
+    this.cancelSwitch?.();
     const token = ++this.switchToken;
-    const stillWanted = () => {
-      if (token !== this.switchToken || stops !== this.stopCount) throw new BootCancelled();
+    const cancelled = new Promise<never>((_, reject) => {
+      this.cancelSwitch = () => reject(new BootCancelled());
+    });
+    cancelled.catch(() => {});
+    const current = () => {
+      if (token !== this.switchToken) throw new BootCancelled();
     };
-    stillWanted();
+    return {
+      current,
+      wait: async <T>(p: Promise<T>): Promise<T> => {
+        const value = await Promise.race([p, cancelled]);
+        current();
+        return value;
+      },
+    };
+  }
+
+  private async boot(entry: LibraryEntry, bytes: Uint8Array, sw: Switch): Promise<void> {
+    sw.current();
     // Keep the current firmware's work before switching away from it.
-    if (this.engine.running) await this.engine.saveNow(true).catch(() => []);
-    stillWanted();
-    await this.saveQueue;
-    const save = await this.db.getSave(entry.hash).catch(() => undefined);
-    stillWanted();
+    if (this.engine.running) await sw.wait(this.engine.saveNow(true).catch(() => []));
+    await sw.wait(this.saveQueue);
+    const save = await sw.wait(this.db.getSave(entry.hash).catch(() => undefined));
     const catalogEntry = entry.catalogId ? this.catalogEntry(entry.catalogId) : undefined;
     const mhz = Math.max(this.state.settings.mhz, minMhzFor(catalogEntry, entry.hash));
     this.saveRevisions.set(entry.hash, save?.revision ?? 0);
@@ -274,8 +299,9 @@ export class Controller {
 
   /** Stop the firmware, and any switch to another still on its way. */
   private stopEngine(): void {
+    this.cancelSwitch?.();
+    this.cancelSwitch = null;
     this.switchToken++;
-    this.stopCount++;
     this.engine.stop();
   }
 
