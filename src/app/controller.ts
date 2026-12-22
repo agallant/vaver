@@ -286,6 +286,8 @@ export class Controller {
       entry = await sw.wait(this.exclusive(() => {
         const found = this.findVersion(entry);
         if (sw.live()) {
+          // The start in progress is of the entry found (a kept old version has an id of its own).
+          this.starting = found.id;
           counted = found.hash;
           this.playing.set(found.hash, (this.playing.get(found.hash) ?? 0) + 1);
         }
