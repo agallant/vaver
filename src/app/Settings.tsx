@@ -202,7 +202,12 @@ function MidiSettings({ app }: { app: Controller }) {
   const settings = useStore(app.store, (s) => s.settings);
   const [ports, setPorts] = useState(() => app.midi.ports);
   const [active, setActive] = useState(false);
-  useEffect(() => app.midi.onChange(() => setPorts(app.midi.ports)), [app]);
+  useEffect(() => {
+    const off = app.midi.onChange(() => setPorts(app.midi.ports));
+    // A device may have come or gone between the first render and this subscription.
+    setPorts(app.midi.ports);
+    return off;
+  }, [app]);
   // The activity light: lit while messages arrive.
   useEffect(() => {
     const timer = setInterval(() => setActive(performance.now() - app.midi.lastMessageAt < 300), 150);
@@ -248,7 +253,7 @@ function MidiSettings({ app }: { app: Controller }) {
         on. M-VAVE's own firmware listens on channel 2.
       </p>
       {settings.midiInput && !app.midi.granted && (
-        <button type="button" class="button ghost" onClick={() => void app.connectMidi()}>Connect MIDI</button>
+        <button type="button" class="button ghost" onClick={() => void app.connectMidi(true)}>Connect MIDI</button>
       )}
     </section>
   );

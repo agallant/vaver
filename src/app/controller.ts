@@ -267,14 +267,18 @@ export class Controller {
     const settings = { ...this.state.settings, ...patch };
     storeSettings(settings);
     this.store.set({ settings });
-    if ("midiInput" in patch || "midiChannel" in patch) void this.connectMidi();
+    if ("midiInput" in patch || "midiChannel" in patch) void this.connectMidi(true);
   }
 
-  /** Listen to the MIDI input picked in Settings (asking the browser for access if needed). */
-  async connectMidi(): Promise<void> {
+  /**
+   * Listen to the MIDI input picked in Settings. `ask`: the user asked for it (picked an input or
+   * pressed Connect MIDI), so ask the browser for access even if it was refused before. Without
+   * it (a firmware start), a refused access stays refused and nothing is shown.
+   */
+  async connectMidi(ask: boolean): Promise<void> {
     const { midiInput, midiChannel } = this.state.settings;
     try {
-      await this.midi.use(midiInput, midiChannel);
+      await this.midi.use(midiInput, midiChannel, ask);
     } catch (e) {
       this.toast(errorText(e), "error");
     }
@@ -440,7 +444,7 @@ export class Controller {
     const booting = this.engine.boot({ hash: entry.hash, name: entry.name, bytes, sectors: save?.sectors ?? [], mhz });
     booting.catch(() => {});
     await sw.wait(booting);
-    if (this.state.settings.midiInput) void this.connectMidi();
+    if (this.state.settings.midiInput) void this.connectMidi(false);
     // Only on the entry as it still is: one removed or replaced by a newer version meanwhile is
     // left as it is (a replacement keeps this version as an entry of its own).
     const playedAt = Date.now();

@@ -23,6 +23,45 @@ export function rewriteMidi(data: ArrayLike<number>, channel: number): number[] 
   return bytes;
 }
 
+/**
+ * The notes and sustain a route has turned on and not yet off, as sent to the FM-1, so they can
+ * be released when the route changes (another input, None, or another channel) and the release
+ * the player sends would no longer arrive on the same channel, or at all.
+ */
+export class HeldNotes {
+  /** channel * 128 + note */
+  private notes = new Set<number>();
+  private sustained = new Set<number>();
+
+  /** Note what one outgoing message turns on or off. */
+  track(bytes: readonly number[]): void {
+    const status = bytes[0] ?? 0;
+    if (status < 0x80 || status >= 0xf0) return;
+    const kind = status & 0xf0;
+    const channel = status & 0x0f;
+    const d1 = bytes[1] ?? 0;
+    const d2 = bytes[2] ?? 0;
+    if (kind === 0x90 && d2 > 0) this.notes.add(channel * 128 + d1);
+    else if (kind === 0x80 || kind === 0x90) this.notes.delete(channel * 128 + d1);
+    else if (kind === 0xb0 && d1 === 64) {
+      if (d2 >= 64) this.sustained.add(channel);
+      else this.sustained.delete(channel);
+    } else if (kind === 0xb0 && (d1 === 120 || d1 === 123)) {
+      for (const n of [...this.notes]) if (n >> 7 === channel) this.notes.delete(n);
+    }
+  }
+
+  /** The messages that release everything held, which then counts as released. */
+  release(): number[][] {
+    const out: number[][] = [];
+    for (const n of this.notes) out.push([0x80 | (n >> 7), n & 0x7f, 0]);
+    for (const c of this.sustained) out.push([0xb0 | c, 64, 0]);
+    this.notes.clear();
+    this.sustained.clear();
+    return out;
+  }
+}
+
 type Send = (bytes: number[]) => void;
 
 export class MidiIn {
@@ -30,6 +69,9 @@ export class MidiIn {
   private asking: Promise<MIDIAccess | null> | null = null;
   private choice: MidiChoice = "";
   private channel = 0;
+  private held = new HeldNotes();
+  /** The browser refused access; asked again only when the user asks. */
+  private denied = false;
   private listeners = new Set<() => void>();
   /** Set on each message, for an activity light. */
   lastMessageAt = 0;
@@ -58,8 +100,12 @@ export class MidiIn {
     for (const l of this.listeners) l();
   }
 
-  /** Ask for access (the browser may ask the user), then listen to the chosen input. */
-  async use(choice: MidiChoice, channel: number): Promise<void> {
+  /**
+   * Listen to the chosen input, asking for access first if needed (the browser may ask the user).
+   * After a refusal, access is asked for again only with `ask`.
+   */
+  async use(choice: MidiChoice, channel: number, ask = true): Promise<void> {
+    if (choice !== this.choice || channel !== this.channel) this.releaseHeld();
     this.choice = choice;
     this.channel = channel;
     if (!choice || !this.supported) {
@@ -67,6 +113,7 @@ export class MidiIn {
       return;
     }
     if (!this.access) {
+      if (this.denied && !ask) return;
       this.asking ??= navigator.requestMIDIAccess({ sysex: false }).then(
         (access) => {
           access.onstatechange = () => {
@@ -79,10 +126,16 @@ export class MidiIn {
       );
       this.access = await this.asking;
       this.asking = null;
+      this.denied = !this.access;
       if (!this.access) throw new Error("MIDI access was not allowed.");
     }
     this.attach();
     this.changed();
+  }
+
+  /** Release what the old route left on, before its releases stop arriving or change channel. */
+  private releaseHeld(): void {
+    for (const bytes of this.held.release()) this.send(bytes);
   }
 
   private attach(): void {
@@ -98,6 +151,7 @@ export class MidiIn {
     const bytes = rewriteMidi(e.data, this.channel);
     if (!bytes) return;
     this.lastMessageAt = performance.now();
+    this.held.track(bytes);
     this.send(bytes);
   }
 }
