@@ -155,6 +155,7 @@ class Fm1Processor extends Processor {
       if (this.bootingSeq === m.seq) {
         ++this.bootToken;
         this.bootingSeq = null;
+        this.post({ type: "cancelled", seq: m.seq, restored: this.x ? this.seq : null });
       } else if (this.seq === m.seq && this.x) {
         // Finished, not yet committed: go back to the firmware it replaced, as it was.
         this.goBack();

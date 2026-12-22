@@ -91,8 +91,8 @@ export class Engine {
   private generation = 0;
   /** Ends the wait of a boot still loading the core or unlocking sound, when it is overtaken. */
   private cancelStart: (() => void) | null = null;
-  /** A boot given up after it was sent: the worklet drops it, or goes back from it. */
-  private cancelledSeq: number | null = null;
+  /** Boots given up after they were sent: the worklet drops each, or goes back from it. */
+  private cancelled = new Set<number>();
   private statWindow = { started: 0, busy: 0, emulated: 0, starved: 0 };
   private _state: EngineState = "idle";
   pot = POT_REST;
@@ -242,11 +242,13 @@ export class Engine {
     if (!sent || sent === this.confirmed || !this.sent.has(sent.seq)) return;
     this.send({ type: "cancel", seq: sent.seq });
     this.sent.delete(sent.seq);
-    this.cancelledSeq = sent.seq;
+    this.cancelled.add(sent.seq);
     this.generation++;
     this.cancelBoots();
     this.session = this.confirmed;
     this.setState(this.session ? "running" : "idle");
+    // The page shows what runs again at once, as after a failed boot.
+    this.events.restored();
   }
   stop(): void {
     this.generation++;
@@ -255,7 +257,7 @@ export class Engine {
     this.send({ type: "stop" });
     this.session = null;
     this.confirmed = null;
-    this.cancelledSeq = null;
+    this.cancelled.clear();
     this.sent.clear();
     for (const resolve of this.requests.values()) resolve({ flash: null, error: "The firmware stopped." });
     this.requests.clear();
@@ -371,7 +373,7 @@ export class Engine {
         // The worklet now runs this boot, even one that was overtaken here; the older ones never will.
         const booted = this.sent.get(m.seq);
         // Given up after it was sent: the worklet goes back from it when the cancel arrives.
-        if (m.seq === this.cancelledSeq) return;
+        if (this.cancelled.has(m.seq)) return;
         if (booted) {
           booted.base = m.base;
           this.confirmed = booted;
@@ -384,7 +386,7 @@ export class Engine {
         return;
       }
       case "cancelled": {
-        if (m.seq === this.cancelledSeq) this.cancelledSeq = null;
+        this.cancelled.delete(m.seq);
         // Nothing to go back to: the worklet runs nothing now.
         if (m.restored === null && this.confirmed === null && this.session === null) this.setState("idle");
         return;
