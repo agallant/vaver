@@ -1,0 +1,852 @@
+// What the app does, apart from how it looks: the firmware library, booting, saving, and the
+// state the screens draw.
+import { BootCancelled, Engine, type EngineState, type EngineStats } from "../engine/engine";
+import {
+  fetchHubCatalog, loadBundledCatalog, mergeHub, minMhzFor,
+  type Catalog, type CatalogEntry,
+} from "../firmware/catalog";
+import { fetchPackage, fetchUrl } from "../firmware/fetch";
+import { checkPackage, fileStem } from "../firmware/fwsc";
+import { Db, sha256, type LibraryEntry, type Source } from "../storage/db";
+import { exportSave, parseSave, type Sector } from "../storage/flash";
+import { loadSettings, storeSettings, type Settings } from "./settings";
+import { entryNow, findVersion, keptStart, rebindStarted, reconcileShown, startedKey, type Start } from "./reconcile";
+import { Store } from "./store";
+
+
+/** How long after a failed save before a switch a second try leaves the firmware anyway. */
+const UNSAVED_RETRY_MS = 30_000;
+export type Sheet = null | "library" | "settings";
+
+export interface Toast {
+  id: number;
+  text: string;
+  tone: "info" | "error";
+  action?: { label: string; run: () => void };
+}
+
+export interface Download {
+  received: number;
+  total: number;
+}
+
+export interface Current {
+  id: string;
+  name: string;
+  version: string;
+  hash: string;
+  mhz: number;
+}
+
+export interface AppState {
+  sheet: Sheet;
+  engine: EngineState;
+  engineDetail: string;
+  current: Current | null;
+  /** The firmware waiting for a tap to start (sound needs a gesture). */
+  pending: LibraryEntry | null;
+  library: LibraryEntry[];
+  catalog: Catalog | null;
+  /** The firmware list could not be loaded (it can be retried). */
+  catalogFailed: boolean;
+  hub: "idle" | "loading" | "live" | "offline";
+  downloads: Record<string, Download>;
+  stats: EngineStats | null;
+  settings: Settings;
+  toast: Toast | null;
+  updateReady: (() => void) | null;
+  online: boolean;
+  /** When the current firmware's work was last saved on this device. */
+  savedAt: number;
+  /** Taps latch the panel's buttons and keys. */
+  hold: boolean;
+}
+
+interface Switch {
+  /** Throws BootCancelled once the switch has been overtaken. */
+  current(): void;
+  /** Whether the switch is still the latest one. */
+  live(): boolean;
+  /** Await this, or BootCancelled as soon as the switch is overtaken. */
+  wait<T>(p: Promise<T>): Promise<T>;
+}
+
+const HUB_CACHE = "hub-catalog";
+/** How long a taken update has to reload the page before the paused firmware plays on. */
+const UPDATE_RELOAD_MS = 10000;
+
+/** A replaced version kept as a library entry of its own, to play or export its saved work. */
+function oldVersionEntry(replaced: LibraryEntry): LibraryEntry {
+  const kept: LibraryEntry = {
+    ...replaced,
+    id: `file:${replaced.hash.slice(0, 16)}`,
+    name: `${replaced.name}${replaced.version ? ` ${replaced.version}` : ""} (old version)`,
+    source: "file",
+  };
+  delete kept.catalogId;
+  return kept;
+}
+
+export class Controller {
+  readonly store: Store<AppState>;
+  readonly engine: Engine;
+  readonly db = new Db();
+  private toastId = 0;
+  private saveRevisions = new Map<string, number>();
+  private saveQueue: Promise<boolean> = Promise.resolve(true);
+  /** The most recently queued save, so a caller can await its own write rather than the tail. */
+  private lastPersist: Promise<boolean> = Promise.resolve(true);
+  /** Bumped by every firmware switch and stop, so a switch that was overtaken stops there. */
+  private switchToken = 0;
+  /** Rejects the waits of the switch in progress, when a stop or a newer switch overtakes it. */
+  private cancelSwitch: (() => void) | null = null;
+  /** What each firmware was shown as when a switch started it: restored when a switch away fails. */
+  private started = new Map<string, Current>();
+  /** A firmware whose work could not be saved before a switch: switching again leaves it anyway. */
+  private unsaved: { session: NonNullable<Engine["running"]>; at: number } | null = null;
+  /** Packages that a play() has read or is about to read, by hash: not to be removed meanwhile. */
+  private playing = new Map<string, number>();
+  /**
+   * The library entry the latest switch is starting, until it starts or gives up, with the
+   * package it starts once the version is picked.
+   */
+  private starting: Start | null = null;
+  /** Library entries being removed: no play may pick them meanwhile. */
+  private removing = new Set<string>();
+  /**
+   * Library changes that replace a version, and the step of a play that picks the version it
+   * starts, take turns here: a play sees the library either before a replacement or after it.
+   */
+  private libraryTurn: Promise<unknown> = Promise.resolve();
+  private savedAts = new Map<string, number>();
+  /** Set while an app update is being applied: no firmware starts until the page reloads. */
+  private updating = false;
+
+  constructor(readonly base: string) {
+    this.store = new Store<AppState>({
+      sheet: null,
+      engine: "idle",
+      engineDetail: "",
+      current: null,
+      pending: null,
+      library: [],
+      catalog: null,
+      catalogFailed: false,
+      hub: "idle",
+      downloads: {},
+      stats: null,
+      settings: loadSettings(),
+      toast: null,
+      updateReady: null,
+      online: navigator.onLine,
+      savedAt: 0,
+      hold: false,
+    });
+    this.engine = new Engine({
+      state: (engine, detail) => this.store.set({ engine, engineDetail: detail ?? "" }),
+      saved: (hash, sectors) => this.persist(hash, sectors),
+      // Also when the switch that started the failed boot has already been overtaken.
+      restored: () => this.reconcile(),
+      stats: (stats) => this.store.set({ stats }),
+    });
+    addEventListener("online", () => {
+      this.store.set({ online: true });
+      void this.refreshHub();
+    });
+    addEventListener("offline", () => this.store.set({ online: false }));
+    addEventListener("pagehide", () => void this.engine.saveNow().catch(() => {}));
+  }
+
+  get state(): AppState {
+    return this.store.get();
+  }
+
+  // ------------------------------------------------------------------ start-up
+
+  async init(): Promise<void> {
+    this.engine.preload();
+    const [library] = await Promise.all([
+      this.db.library().catch((e: unknown) => {
+        this.toast(errorText(e), "error");
+        return [] as LibraryEntry[];
+      }),
+      this.loadCatalog(),
+    ]);
+    this.store.set({ library: sortLibrary(library) });
+    const params = new URLSearchParams(location.search);
+    const fw = params.get("fw");
+    const pkg = params.get("package");
+    if (pkg || fw) {
+      history.replaceState(null, "", location.pathname);
+    }
+    if (pkg) {
+      this.store.set({ sheet: "library" });
+      this.toast(`Tap "Open" to load the firmware from ${new URL(pkg, location.href).host}.`, "info", {
+        label: "Open",
+        run: () => void this.openUrl(pkg),
+      });
+      return;
+    }
+    const wanted = fw ? library.find((e) => e.catalogId === fw || e.id === fw) : undefined;
+    const last = wanted ?? library.find((e) => e.id === this.state.settings.last);
+    if (last) {
+      this.store.set({ pending: last });
+    } else if (fw) {
+      const entry = this.catalogEntry(fw);
+      if (entry) this.store.set({ sheet: "library" });
+    } else if (!library.length) {
+      this.store.set({ sheet: "library" });
+    }
+  }
+
+  /** Load the firmware list (again, after a failure). */
+  async loadCatalog(): Promise<void> {
+    this.store.set({ catalogFailed: false });
+    try {
+      let catalog = await loadBundledCatalog(this.base);
+      const cached = await this.db.getValue<unknown>(HUB_CACHE).catch(() => undefined);
+      if (cached) catalog = mergeHub(catalog, cached);
+      this.store.set({ catalog });
+      void this.refreshHub();
+    } catch (e) {
+      this.store.set({ catalogFailed: true });
+      this.toast(`The firmware list did not load: ${errorText(e)}`, "error");
+    }
+  }
+
+  /** Bring the catalog up to date from the Hub, when online. */
+  async refreshHub(): Promise<void> {
+    if (!navigator.onLine || this.state.hub === "loading") {
+      if (!navigator.onLine) this.store.set({ hub: "offline" });
+      return;
+    }
+    this.store.set({ hub: "loading" });
+    try {
+      const hub = await fetchHubCatalog(AbortSignal.timeout(15000));
+      const bundled = await loadBundledCatalog(this.base);
+      this.store.set({ catalog: mergeHub(bundled, hub), hub: "live" });
+      await this.db.setValue(HUB_CACHE, hub).catch(() => {});
+    } catch {
+      this.store.set({ hub: "offline" });
+    }
+  }
+
+  catalogEntry(id: string): CatalogEntry | undefined {
+    return this.state.catalog?.firmwares.find((f) => f.id === id || f.hub === id);
+  }
+
+  // ------------------------------------------------------------------ sheets and messages
+
+  openSheet(sheet: Sheet): void {
+    this.store.set({ sheet });
+  }
+
+  toast(text: string, tone: Toast["tone"] = "info", action?: Toast["action"]): void {
+    const id = ++this.toastId;
+    this.store.set({ toast: { id, text, tone, action } });
+    if (!action) {
+      setTimeout(() => {
+        if (this.state.toast?.id === id) this.store.set({ toast: null });
+      }, tone === "error" ? 8000 : 4000);
+    }
+  }
+
+  dismissToast(): void {
+    this.store.set({ toast: null });
+  }
+
+  setHold(hold: boolean): void {
+    this.store.set({ hold });
+    if (hold) this.toast("Hold is on: tap buttons and keys to latch them, for combinations such as SEL + another button.");
+  }
+
+  updateSettings(patch: Partial<Settings>): void {
+    const settings = { ...this.state.settings, ...patch };
+    storeSettings(settings);
+    this.store.set({ settings });
+  }
+
+  // ------------------------------------------------------------------ playing
+
+  /** Start the firmware that waits for a tap. Call from the tap. */
+  async startPending(): Promise<void> {
+    const entry = this.state.pending;
+    if (!entry) return;
+    await this.play(entry);
+  }
+
+  /** Play a library entry. Call from a user gesture. */
+  async play(entry: LibraryEntry): Promise<void> {
+    if (this.updating) {
+      this.toast("Vaver is updating. It will reload in a moment.");
+      return;
+    }
+    const sw = this.beginSwitch();
+    const unlocking = this.engine.unlock().catch(() => {});
+    this.starting = { id: entry.id, hash: null };
+    let counted: string | null = null;
+    try {
+      // From here until it settles, this play keeps its version's package and entry from being
+      // replaced away (see add()).
+      entry = await sw.wait(this.exclusive(() => {
+        const found = this.findVersion(entry);
+        if (sw.live()) {
+          // The start in progress is of the entry found (a kept old version has an id of its own).
+          this.starting = { id: found.id, hash: found.hash };
+          counted = found.hash;
+          this.playing.set(found.hash, (this.playing.get(found.hash) ?? 0) + 1);
+        }
+        return found;
+      }));
+      const bytes = await sw.wait(this.db.getPackage(entry.hash));
+      if (!bytes) throw new Error(`${entry.name} is no longer on this device. Download it again from the library.`);
+      await sw.wait(unlocking);
+      await this.boot(entry, bytes, sw);
+    } catch (e) {
+      // Stopped or replaced by another firmware before it started: nothing went wrong.
+      if (e instanceof BootCancelled) return;
+      // This switch (or one it overtook) may have paused the firmware that is still playing, or
+      // shown a firmware that never started; as the latest switch, it puts that right.
+      if (sw.live()) {
+        this.reconcile();
+        this.engine.resume();
+      }
+      this.toast(errorText(e), "error");
+    } finally {
+      if (sw.live()) this.starting = null;
+      if (counted) {
+        const n = (this.playing.get(counted) ?? 1) - 1;
+        if (n > 0) this.playing.set(counted, n);
+        else this.playing.delete(counted);
+      }
+    }
+  }
+
+  /** Run `fn` in its turn with the library changes that replace a version. */
+  private exclusive<T>(fn: () => T | Promise<T>): Promise<T> {
+    const run = this.libraryTurn.then(fn);
+    this.libraryTurn = run.catch(() => {});
+    return run;
+  }
+
+  /**
+   * The library entry to play for `entry`, which a replacement may have changed since it was
+   * shown: the same version (kept under an entry of its own if it was replaced), or the newer
+   * version that took its place.
+   */
+  private findVersion(entry: LibraryEntry): LibraryEntry {
+    const found = findVersion(this.state.library, entry);
+    if (!found || this.removing.has(found.id)) throw new Error(`${entry.name} is no longer in your library.`);
+    return found;
+  }
+
+  /**
+   * Whether a firmware runs, is shown, is being started, or is what a failed start falls back
+   * to: its package must stay.
+   */
+  private inUse(hash: string): boolean {
+    return this.engine.running?.hash === hash || this.engine.booted?.hash === hash
+      || this.state.current?.hash === hash || this.playing.has(hash);
+  }
+
+  /**
+   * Start a firmware switch, overtaking any switch in progress. Its `wait` settles a wait at once
+   * (with BootCancelled) when a stop or a newer switch overtakes it.
+   */
+  private beginSwitch(): Switch {
+    this.cancelSwitch?.();
+    // A boot of the overtaken switch that has not yet replaced the running firmware stops here.
+    // One that has is the running firmware now, and this switch saves and replaces it in turn.
+    this.engine.cancelStarting();
+    const token = ++this.switchToken;
+    const cancelled = new Promise<never>((_, reject) => {
+      this.cancelSwitch = () => reject(new BootCancelled());
+    });
+    cancelled.catch(() => {});
+    const current = () => {
+      if (token !== this.switchToken) throw new BootCancelled();
+    };
+    return {
+      current,
+      live: () => token === this.switchToken,
+      wait: async <T>(p: Promise<T>): Promise<T> => {
+        const value = await Promise.race([p, cancelled]);
+        current();
+        return value;
+      },
+    };
+  }
+
+  private async boot(entry: LibraryEntry, bytes: Uint8Array, sw: Switch): Promise<void> {
+    sw.current();
+    // Keep the current firmware's work before switching away from it.
+    const leaving = this.engine.running;
+    if (leaving) {
+      let snapshotted = false;
+      try {
+        await sw.wait(this.engine.saveNow(true));
+        snapshotted = true;
+      } catch (e) {
+        if (e instanceof BootCancelled) throw e;
+        // Still writing its memory (or unreadable): switching now loses what it wrote since its
+        // last save, so only a second try, soon after this warning, goes ahead.
+        const again = this.unsaved?.session === leaving && performance.now() - this.unsaved.at < UNSAVED_RETRY_MS;
+        if (!again) {
+          this.unsaved = { session: leaving, at: performance.now() };
+          throw new Error(`${leaving.name}'s latest changes could not be saved: it is still writing to its memory. Switch again to leave it anyway.`, { cause: e });
+        }
+      }
+      // The snapshot handed its sectors to persist(); a write that fails must stop the switch
+      // too (persist() has said why), and a retry takes and stores a fresh snapshot.
+      if (snapshotted && !(await sw.wait(this.lastPersist))) {
+        // A warning about a firmware still writing does not cover this: the next try warns again.
+        this.unsaved = null;
+        throw new Error(`${leaving.name}'s latest changes could not be stored on this device, so it keeps playing.`);
+      }
+      this.unsaved = null;
+    }
+    await sw.wait(this.saveQueue);
+    const save = await sw.wait(this.db.getSave(entry.hash).catch(() => undefined));
+    const catalogEntry = entry.catalogId ? this.catalogEntry(entry.catalogId) : undefined;
+    const mhz = Math.max(this.state.settings.mhz, minMhzFor(catalogEntry, entry.hash));
+    this.saveRevisions.set(entry.hash, save?.revision ?? 0);
+    // Replacements take turns with the version lookup only, so one may have finished since:
+    // the version goes by the entry it has now, here and again once it has started.
+    entry = entryNow(this.state.library, entry);
+    this.store.set({
+      pending: null,
+      sheet: null,
+      current: { id: entry.id, name: entry.name, version: entry.version, hash: entry.hash, mhz },
+      stats: null,
+      savedAt: save?.updatedAt ?? 0,
+    });
+    this.savedAts.set(entry.hash, save?.updatedAt ?? 0);
+    if (this.state.current) this.started.set(startedKey(entry.hash, this.state.current.mhz), this.state.current);
+    // A newer switch settles this one at once, even while the worklet is still booting it.
+    const booting = this.engine.boot({ hash: entry.hash, name: entry.name, bytes, sectors: save?.sectors ?? [], mhz });
+    booting.catch(() => {});
+    await sw.wait(booting);
+    // Only on the entry as it still is: one removed or replaced by a newer version meanwhile is
+    // left as it is (a replacement keeps this version as an entry of its own).
+    const playedAt = Date.now();
+    await this.db.markPlayed(entry.id, entry.hash, playedAt).catch(() => false);
+    if (!sw.live()) return;
+    const now = entryNow(this.state.library, entry);
+    if (now.id !== entry.id && this.state.current?.id === entry.id) {
+      this.store.set((s) => (s.current ? { current: { ...s.current, id: now.id, name: now.name } } : {}));
+    }
+    entry = now;
+    this.updateSettings({ last: entry.id });
+    this.store.set((s) => ({
+      library: sortLibrary(s.library.map((e) => (e.id === entry.id && e.hash === entry.hash ? { ...e, playedAt } : e))),
+    }));
+  }
+
+  /**
+   * After a switch was cancelled or failed before its firmware replaced the running one, show
+   * what the engine really runs: the firmware from before, or nothing (with the start offer).
+   */
+  private reconcile(): void {
+    const shown = reconcileShown(this.engine.running, this.state, this.started, this.state.library, this.savedAts);
+    if (shown) this.store.set({ ...shown, stats: null });
+  }
+
+  /** Stop the firmware, and any switch to another still on its way. */
+  private stopEngine(): void {
+    this.cancelSwitch?.();
+    this.cancelSwitch = null;
+    this.switchToken++;
+    this.starting = null;
+    this.started.clear();
+    this.engine.stop();
+  }
+
+  /**
+   * Give up the switch in progress before its firmware is shown, and go on with the firmware
+   * from before (which the switch may have paused to save it).
+   */
+  private cancelStart(removed: LibraryEntry): void {
+    this.cancelSwitch?.();
+    this.cancelSwitch = null;
+    this.switchToken++;
+    this.starting = null;
+    this.engine.cancelStarting();
+    // Too late to give up: it already runs (its play was only noting that).
+    if (this.engine.running?.hash === removed.hash && this.state.current?.id === removed.id) {
+      this.stopEngine();
+      return;
+    }
+    this.reconcile();
+    this.engine.resume();
+  }
+
+  /** Restart the current firmware (after a clock change, or a crash). */
+  async restart(): Promise<void> {
+    const id = this.state.current?.id ?? this.state.pending?.id;
+    const entry = this.state.library.find((e) => e.id === id);
+    if (entry) await this.play(entry);
+  }
+
+  /** Download (if needed) and play a catalog firmware. Call from a user gesture. */
+  async playCatalog(entry: CatalogEntry): Promise<void> {
+    const have = this.state.library.find((e) => e.catalogId === entry.id && e.version === entry.version)
+      ?? this.state.library.find((e) => e.catalogId === entry.id && !navigator.onLine);
+    if (have) return this.play(have);
+    const unlocking = this.engine.unlock().catch(() => {});
+    const added = await this.download(entry);
+    if (!added) return;
+    await unlocking;
+    await this.play(added);
+  }
+
+  /** Download a catalog firmware into the library, for offline use. */
+  async download(entry: CatalogEntry): Promise<LibraryEntry | null> {
+    if (this.state.downloads[entry.id]) return null;
+    if (entry.byo) {
+      this.toast(`${entry.name} cannot be downloaded here. Get the .fwsc from ${entry.download ?? entry.repo} and open the file.`, "info");
+      return null;
+    }
+    this.setDownload(entry.id, { received: 0, total: 0 });
+    try {
+      const fetched = await fetchPackage(entry, fetch, (received, total) => this.setDownload(entry.id, { received, total }));
+      return await this.add(fetched.bytes, {
+        source: "catalog",
+        catalogId: entry.id,
+        name: entry.name,
+        version: fetched.version ?? entry.version,
+        author: entry.author,
+        url: fetched.url,
+      });
+    } catch (e) {
+      this.toast(errorText(e), "error");
+      return null;
+    } finally {
+      this.setDownload(entry.id, null);
+    }
+  }
+
+  private setDownload(id: string, d: Download | null): void {
+    this.store.set((s) => {
+      const downloads = { ...s.downloads };
+      if (d) downloads[id] = d;
+      else delete downloads[id];
+      return { downloads };
+    });
+  }
+
+  /** Open a .fwsc from this device. Call from the file picker's change (a gesture). */
+  async openFile(file: File): Promise<void> {
+    const unlocking = this.engine.unlock().catch(() => {});
+    try {
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      const entry = await this.add(bytes, { source: "file", name: fileStem(file.name), version: "", author: "" });
+      await unlocking;
+      if (entry) await this.play(entry);
+    } catch (e) {
+      this.toast(errorText(e), "error");
+    }
+  }
+
+  /** Open a package from any https link that allows it. */
+  async openUrl(url: string): Promise<void> {
+    const unlocking = this.engine.unlock().catch(() => {});
+    const key = `url:${url}`;
+    this.setDownload(key, { received: 0, total: 0 });
+    try {
+      const fetched = await fetchUrl(url, fetch, (received, total) => this.setDownload(key, { received, total }));
+      const entry = await this.add(fetched.bytes, {
+        source: "url", name: fileStem(new URL(fetched.url).pathname), version: "", author: "", url: fetched.url,
+      });
+      await unlocking;
+      if (entry) await this.play(entry);
+    } catch (e) {
+      this.toast(errorText(e), "error");
+    } finally {
+      this.setDownload(key, null);
+    }
+  }
+
+  private async add(
+    bytes: Uint8Array,
+    meta: { source: Source; name: string; version: string; author: string; catalogId?: string; url?: string },
+  ): Promise<LibraryEntry> {
+    const check = checkPackage(bytes);
+    if (!check.ok) throw new Error(check.reason);
+    const hash = await sha256(bytes);
+    return this.exclusive(() => this.replace(bytes, hash, meta));
+  }
+
+  /** add(), in its turn: no play picks a version meanwhile, so what is in use stays so. */
+  private async replace(
+    bytes: Uint8Array,
+    hash: string,
+    meta: { source: Source; name: string; version: string; author: string; catalogId?: string; url?: string },
+  ): Promise<LibraryEntry> {
+    const id = meta.catalogId ? `catalog:${meta.catalogId}` : `${meta.source}:${hash.slice(0, 16)}`;
+    const previous = this.state.library.find((e) => e.id === id);
+    const entry: LibraryEntry = {
+      id,
+      hash,
+      name: meta.name,
+      version: meta.version,
+      author: meta.author,
+      source: meta.source,
+      ...(meta.catalogId ? { catalogId: meta.catalogId } : {}),
+      ...(meta.url ? { url: meta.url } : {}),
+      size: bytes.length,
+      addedAt: previous?.addedAt ?? Date.now(),
+      playedAt: previous?.playedAt ?? 0,
+    };
+    // A newer version replaces the old package. Its saved work stays, by the old package's hash,
+    // but the new version starts without it (it may not even read the old layout). So an old
+    // version with saved work is kept as a library entry of its own, written in the same
+    // transaction as its replacement, to play or export that work.
+    const replaced = previous && previous.hash !== hash ? previous : undefined;
+    let hasWork = false;
+    if (replaced) {
+      // An old version that is playing may still save work (it can go on playing after the
+      // download), so it is kept. Otherwise keep it if it has saved work, or if that cannot be
+      // read, rather than risk losing the work.
+      const usedBefore = this.inUse(replaced.hash);
+      if (this.engine.running?.hash === replaced.hash) await this.saveAll();
+      await this.saveQueue;
+      const oldSave = await this.db.getSave(replaced.hash).then((v) => v ?? null, () => undefined);
+      // Checked before and after the waits: a play of the old version may have started meanwhile,
+      // and one of another firmware may have started and then failed back to it.
+      hasWork = usedBefore || this.inUse(replaced.hash) || oldSave === undefined || (oldSave?.sectors.length ?? 0) > 0;
+    }
+    // Plays wait for their turn until this is done, so the old version is in use now only if it
+    // was before: kept in the same transaction as its replacement, or not at all.
+    const k = replaced && hasWork ? oldVersionEntry(replaced) : undefined;
+    await this.db.addToLibrary(entry, bytes, k ? [k] : []);
+    // The old version, if it plays on, does so as its kept entry: that is what restarting it,
+    // or reopening Vaver, picks.
+    const rebind = k && this.state.current?.id === id && this.state.current.hash === k.hash;
+    // So does a start of it still in progress, so that removing the kept entry gives it up.
+    this.starting = keptStart(this.starting, id, k);
+    this.store.set((s) => ({
+      library: sortLibrary([...s.library.filter((e) => e.id !== id && e.id !== k?.id), entry, ...(k ? [k] : [])]),
+      // A firmware waiting for a tap to start is offered as its new version.
+      pending: s.pending?.id === id ? entry : s.pending,
+      ...(rebind && s.current ? { current: { ...s.current, id: k.id, name: k.name } } : {}),
+    }));
+    if (k) {
+      // Also where the old version would show again if a start of another firmware fails (it
+      // still runs underneath), and what reopening Vaver picks while it is the firmware running.
+      rebindStarted(this.started, id, k);
+      if (rebind && this.state.current) this.started.set(startedKey(k.hash, this.state.current.mhz), this.state.current);
+      const runs = [this.engine.booted, this.engine.running, this.state.current].some((r) => r?.hash === k.hash);
+      if (runs && this.state.settings.last === id) this.updateSettings({ last: k.id });
+    }
+    if (k) {
+      this.toast(`${entry.name} ${entry.version} starts without the work saved in ${replaced?.version || "the old version"}. The old version stays in your library as "${k.name}" to play or export it.`, "info");
+    } else if (replaced && !this.inUse(replaced.hash) && !this.state.library.some((e) => e.hash === replaced.hash)) {
+      await this.db.removePackage(replaced.hash).catch(() => {});
+    }
+    return entry;
+  }
+
+  async remove(entry: LibraryEntry): Promise<void> {
+    // A start of this entry still in progress is given up, and the firmware from before goes
+    // on; once it is the firmware running, it is stopped.
+    if (this.starting?.id === entry.id) this.cancelStart(entry);
+    else if (this.state.current?.id === entry.id) this.stopEngine();
+    else if (this.starting && [this.engine.booted, this.engine.running].some((r) => r?.hash === entry.hash)) {
+      // It still runs underneath another firmware that is starting, and comes back if that
+      // start fails: it stays until the start settles, so it can be restarted then.
+      this.toast(`${entry.name} is still playing while another firmware starts. Remove it once that one has started.`, "info");
+      return;
+    }
+    this.removing.add(entry.id);
+    try {
+      await this.db.removeFromLibrary(entry.id);
+      this.store.set((s) => ({
+        library: s.library.filter((e) => e.id !== entry.id),
+        current: s.current?.id === entry.id ? null : s.current,
+        pending: s.pending?.id === entry.id ? null : s.pending,
+      }));
+    } finally {
+      this.removing.delete(entry.id);
+    }
+    this.toast(`Removed ${entry.name}. Its saved work stays on this device.`);
+  }
+
+  // ------------------------------------------------------------------ saved work
+
+  private persist(hash: string, sectors: Sector[]): void {
+    this.lastPersist = this.saveQueue = this.saveQueue.then(async () => {
+      const revision = (this.saveRevisions.get(hash) ?? 0) + 1;
+      this.saveRevisions.set(hash, revision);
+      const updatedAt = Date.now();
+      try {
+        await this.db.putSave({ hash, sectors, revision, updatedAt });
+        this.savedAts.set(hash, updatedAt);
+        if (this.state.current?.hash === hash) this.store.set({ savedAt: updatedAt });
+        return true;
+      } catch (e) {
+        // A warning that let the next switch leave a firmware still writing does not cover a
+        // write that failed since, whichever switch (if any) was waiting for it.
+        this.unsaved = null;
+        this.toast(`Your changes were not saved on this device (${errorText(e)}). Export a backup to keep them.`, "error");
+        return false;
+      }
+    });
+  }
+
+  /**
+   * Save the playing firmware's work on this device now. False (after saying why) if it could
+   * not be read or stored. With `pause`, the firmware stays paused after a successful save (so
+   * nothing it writes later is lost), and resumes if saving failed.
+   */
+  async saveAll(pause = false): Promise<boolean> {
+    const token = this.switchToken;
+    let own: Promise<boolean> = this.saveQueue;
+    if (this.engine.running) {
+      try {
+        await this.engine.saveNow(pause);
+        // saveNow queued this call's write synchronously: wait for that one, not a later one.
+        own = this.lastPersist;
+      } catch (e) {
+        if (pause && token === this.switchToken) this.engine.resume();
+        this.toast(`Your latest changes could not be saved: ${errorText(e)}`, "error");
+        return false;
+      }
+    }
+    const stored = await own;
+    // A switch that started meanwhile owns the pause now; leave it to that switch.
+    if (!stored && pause && token === this.switchToken) this.engine.resume();
+    return stored;
+  }
+
+  /** Take a new version of the app, once the current work is safely stored (and frozen). */
+  async applyUpdate(update: () => void): Promise<void> {
+    if (this.updating) return;
+    // No firmware may start until the page reloads: it would run unpaused and its work be lost.
+    this.updating = true;
+    this.cancelSwitch?.();
+    this.cancelSwitch = null;
+    this.switchToken++;
+    this.starting = null;
+    this.engine.cancelStarting();
+    if (!(await this.saveAll(true))) {
+      this.updating = false;
+      this.reconcile();
+      return;
+    }
+    const token = this.switchToken;
+    update();
+    // The new version reloads the page. If it has not after a while, play on rather than stay
+    // silent (the offer stays, to try again).
+    setTimeout(() => {
+      this.updating = false;
+      if (token === this.switchToken) {
+        this.reconcile();
+        this.engine.resume();
+      }
+    }, UPDATE_RELOAD_MS);
+  }
+
+  /**
+   * Download the current firmware's work as a .fm1save backup, read from the running firmware
+   * (so it does not depend on this device's storage working).
+   */
+  async exportBackup(includePackage: boolean): Promise<void> {
+    const cur = this.state.current;
+    if (!cur) return;
+    let sectors: Sector[];
+    try {
+      sectors = await this.engine.saveNow();
+    } catch (e) {
+      // Not running (or not answering): offer the last save kept on this device, named as such.
+      const save = await this.db.getSave(cur.hash).catch(() => undefined);
+      if (!save) {
+        this.toast(`The firmware's work could not be read: ${errorText(e)}`, "error");
+        return;
+      }
+      const when = new Date(save.updatedAt).toLocaleString();
+      this.toast(`The firmware's work could not be read now (${errorText(e)}).`, "error", {
+        label: `Export save from ${when}`,
+        run: () => void this.writeBackup(cur, save.sectors, includePackage, save.updatedAt),
+      });
+      return;
+    }
+    await this.writeBackup(cur, sectors, includePackage, Date.now());
+  }
+
+  private async writeBackup(cur: Current, sectors: Sector[], includePackage: boolean, at: number): Promise<void> {
+    const pkg = includePackage ? await this.db.getPackage(cur.hash).catch(() => undefined) : undefined;
+    const text = exportSave({
+      hash: cur.hash,
+      name: [cur.name, cur.version].filter(Boolean).join(" "),
+      package: pkg ?? null,
+      sectors,
+    });
+    const stamp = new Date(at).toISOString().slice(0, 10);
+    downloadFile(new Blob([text], { type: "application/json" }), `${fileStem(cur.name)}-${stamp}.fm1save`);
+  }
+
+  /** Restore a .fm1save backup (Vaver's or fm1-emu's), and play it. Call from a gesture. */
+  async importBackup(file: File): Promise<void> {
+    const unlocking = this.engine.unlock().catch(() => {});
+    try {
+      const save = parseSave(await file.text());
+      let entry = this.state.library.find((e) => e.hash === save.hash);
+      if (!entry) {
+        if (!save.package) {
+          throw new Error(`This backup is for "${save.name}", which is not on this device. Open that firmware first, then import the backup again.`);
+        }
+        if ((await sha256(save.package)) !== save.hash) throw new Error("The firmware in this backup is damaged.");
+        entry = await this.add(save.package, { source: "file", name: save.name, version: "", author: "" });
+      }
+      this.saveRevisions.set(save.hash, (this.saveRevisions.get(save.hash) ?? 0) + 1);
+      await this.saveQueue;
+      if (this.state.current?.hash === save.hash) this.stopEngine();
+      await this.db.putSave({ hash: save.hash, sectors: save.sectors, revision: this.saveRevisions.get(save.hash)!, updatedAt: Date.now() });
+      await unlocking;
+      await this.play(entry);
+      this.toast(`Restored ${save.name}.`);
+    } catch (e) {
+      this.toast(errorText(e), "error");
+    }
+  }
+
+  /** Erase the current firmware's saved work and start it fresh. */
+  async eraseSave(): Promise<void> {
+    const cur = this.state.current;
+    if (!cur) return;
+    this.stopEngine();
+    await this.saveQueue;
+    await this.db.deleteSave(cur.hash);
+    this.saveRevisions.delete(cur.hash);
+    await this.restartById(cur.id);
+  }
+
+  private async restartById(id: string): Promise<void> {
+    const entry = this.state.library.find((e) => e.id === id);
+    if (entry) await this.play(entry);
+  }
+
+  /** Ask the browser not to evict Vaver's storage (granted to installed apps, mostly). */
+  async persistStorage(): Promise<boolean> {
+    return (await navigator.storage?.persist?.()) ?? false;
+  }
+}
+
+export function sortLibrary(entries: LibraryEntry[]): LibraryEntry[] {
+  return [...entries].sort((a, b) => b.playedAt - a.playedAt || b.addedAt - a.addedAt || a.name.localeCompare(b.name));
+}
+
+export function errorText(e: unknown): string {
+  return e instanceof Error ? e.message : String(e);
+}
+
+export function downloadFile(blob: Blob, name: string): void {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = name;
+  document.body.append(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 10000);
+}

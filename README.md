@@ -1,49 +1,113 @@
-<!--
-TEMPLATE-README: this file still describes the template, not an app.
-Claude: in the first PR that adds the app, replace this whole file with a README for the app
-(see "Bootstrapping a new repo" in CLAUDE.md), and delete this comment.
--->
+# Vaver
 
-# Claude + CodeRabbit PWA template
+Vaver plays firmware for the **M-VAVE FM-1** on phones, tablets and computers. It emulates the
+FM-1 itself, so the community's firmwares run unchanged: drum machines, grooveboxes, FM and
+analog-style synths, generative ambient engines, trackers. Pick one from the catalog, which
+follows the [FM-1 Firmware Hub](https://thefirmwarehub.com/), or open a `.fwsc` file of your own.
+Everything works offline once loaded.
 
-A GitHub template for TypeScript progressive web apps aimed at phones and tablets, built by
-Claude, reviewed by CodeRabbit, and deployed to GitHub Pages. No backend.
+**Open it: <https://agallant.github.io/vaver/>**
 
-Claude opens every change as a pull request. CI, CodeQL, zizmor, Dependency review, a Lighthouse
-mobile audit of a live preview, and CodeRabbit's review all have to pass, and then the PR merges
-by itself and `main` deploys.
+Vaver is a fan project. It is not affiliated with M-VAVE or with the firmwares' authors; M-VAVE
+and FM-1 are trademarks of their owners.
 
-The template commits to **TypeScript** and **GitHub Pages**, nothing else: no framework, bundler,
-test runner or package manager is chosen for you. CI calls `package.json` scripts by name
-(`build`, `typecheck`, `lint`, `test`) and detects npm, pnpm, Yarn or Bun from the lockfile.
+## Using it
 
-## Start a new app from this template
+- **Pick a firmware**: the library button (top right) opens the catalog. Play downloads a
+  firmware and starts it; the download button keeps it on the device for offline use without
+  starting it. **Open a .fwsc file** plays a package from your device (a build of your own, or one
+  downloaded from an author's site), and **From a link** takes any `https://` link to a package.
+  On a computer you can also drop a file onto the window.
+- **The panel** is laid out as on the FM-1: MASTER, SELECT, PRESETS and ALGORITHM, KNOB1–4, the
+  fourteen buttons and the 27 keys. Drag knobs up or down (or scroll), play chords with several
+  fingers, and glide across the keys.
+- **Hold** (top bar) latches buttons and keys until you tap them again, for the FM-1's button
+  combinations (SEL + another button) with one finger. On a computer, Shift + click does the same.
+- **Computer keyboard**: A W S E D F T G Y H U J K O L P ; ' play from C4, Z / X are OCT− / OCT+,
+  1–0 the function buttons, Space PLAY, Shift + Space REC, ↑ / ↓ SELECT, ← / → ALGORITHM and
+  [ / ] PRESETS. Settings lists them all.
+- **Saved work**: whatever a firmware saves (patterns, patches, settings) is kept on the device,
+  separately for each firmware. Settings → Saved work exports it as a `.fm1save` backup, in the
+  same format as fm1-emu's page and DAW plugin, and imports one back.
+- **Sound** starts with your first tap (browsers allow sound only after a user action). On an
+  iPhone it plays with the silent switch on.
 
-**Once:** mark this repo as a template, create a setup token and store it, and install the
-CodeRabbit and Claude GitHub Apps. About five minutes, following
-[Setting up repos](.github/setup/README.md#setting-up-repos).
+### Install it
 
-**Then, for each app:** start a session at [claude.ai/code](https://claude.ai/code) on this
-template repo and ask for it, e.g. *"Create a new app repo <your-account>/space-dodge: a one-thumb
-arcade game for phones. Then develop it: …"*. Claude has the **Repo setup** workflow create and
-configure the repo (settings, merge gates, GitHub Pages, Claude app access), then builds the app
-in the same session.
+- **iPhone / iPad (Safari)**: Share → Add to Home Screen.
+- **Android (Chrome)**: menu → Install app (or Add to Home screen).
+- **Desktop (Chrome, Edge)**: the install icon in the address bar.
 
-The guide also covers why settings and app access can't be baked into the template, what the
-setup token can do, and how to set up a repo without it: **[.github/setup/README.md](.github/setup/README.md)**.
+Installed, Vaver opens full screen and offline, and the browser is far less likely to clear the
+firmware and saves it keeps (Safari can clear data of sites that are not on the home screen).
+New versions download in the background and apply at the next launch, or straight away if
+nothing is playing.
 
-## What's in here
+## Developing
 
-| Path | Purpose |
+You need Node 24 (see `.nvmrc`).
+
+```sh
+npm install
+npm run dev          # http://localhost:5173
+npm run typecheck
+npm run lint
+npm test
+npm run build        # dist/; BASE_PATH=/vaver/ for the GitHub Pages path
+```
+
+Pull requests get a preview build with a link and QR code; the PR and deploy pipeline is described
+in [.github/setup/README.md](.github/setup/README.md).
+
+### Stack
+
+- **TypeScript**, **Vite** and **Preact**: a small, fast UI without a heavier framework. The
+  panel's LEDs and screen are drawn straight to the DOM and a canvas, outside Preact, about 30
+  times a second.
+- **The emulator core** is [fm1-emu](https://github.com/joakimeriksson/fm1-emu)'s WebAssembly
+  build (MIT), which emulates the FM-1's processor and peripherals and compiles hot code to
+  WebAssembly. It runs in an AudioWorklet: rendering audio advances the emulated clock, so the
+  audio device paces the emulation. The `.wasm` is committed (`src/engine/core/`) with the
+  commit it was built from; `scripts/build-core.sh` rebuilds it (needs Rust).
+- **vite-plugin-pwa** (Workbox) precaches the app, including the core and the firmware catalog,
+  for offline use. Firmware packages and saves live in IndexedDB.
+- **Vitest** for unit tests, **ESLint** with typescript-eslint for linting.
+
+### Layout
+
+| Path | What |
 | --- | --- |
-| [`CLAUDE.md`](CLAUDE.md) | How Claude works in the repo: PR workflow, CI contract, PWA and mobile guidance, first-run bootstrap |
-| [`.coderabbit.yaml`](.coderabbit.yaml) | CodeRabbit review settings: request changes, then approve |
-| [`.github/workflows/`](.github/workflows) | CI, CodeQL, zizmor, Dependency review, PR preview + Lighthouse, deploy; plus Repo setup, which runs only in the template |
-| [`.github/setup/`](.github/setup) | Setup script, `main` ruleset JSON, and the setup guide |
-| [`.github/actions/setup/`](.github/actions/setup) | Shared step: detect package manager, install Node and dependencies |
-| [`.github/lighthouserc.json`](.github/lighthouserc.json) | Lighthouse thresholds for the preview audit |
-| `.editorconfig`, `.gitattributes`, `.gitignore`, `.nvmrc` | Editor and Git defaults; Node version for CI |
+| `src/engine/` | The AudioWorklet (`worklet.ts`), its messages, and the page's side of it (`engine.ts`) |
+| `src/engine/core/` | The emulator core and its provenance |
+| `src/firmware/` | The catalog (bundled snapshot + the Hub's live list), downloads, package checks |
+| `src/storage/` | IndexedDB, flash sectors, `.fm1save` backups |
+| `src/input/` | The computer keyboard |
+| `src/app/` | The UI and the controller that ties it together |
+| `public/catalog.json` | The catalog snapshot (`scripts/catalog.mjs` refreshes it) |
+| `scripts/` | Rebuilding the core, the catalog and the icons |
 
-Changes to this template go through the same PR flow once it's set up (step 5 of the one-time
-setup). There's no app here to build, so CI, CodeQL's JS/TS analysis, previews and Lighthouse
-pass without doing anything until a `package.json` exists.
+## Roadmap
+
+Each step lands without getting in the way of just picking a firmware and playing.
+
+1. **MIDI**: play and control firmwares from a MIDI keyboard (Web MIDI, where the browser has it).
+2. **Recording**: capture what you play to a WAV file, for a DAW.
+3. **Patch banks**: load DX7 `.syx` banks into the firmwares that take them, and keep a library
+   of banks and backups.
+4. **Firmware development**: reload a build from disk on change, performance and timing
+   readouts, screen captures, input scripts for repeatable tests.
+5. **More sources**: other firmware hubs and catalogs, opening `.fwsc` files straight from the
+   system (file handlers, share target).
+
+## Credits and licences
+
+Vaver is under the BSD 3-Clause licence (`LICENSE`), except where noted. The emulator core and the
+parts of Vaver adapted from fm1-emu (`src/engine/worklet.ts`, `src/firmware/fwsc.ts`,
+`src/firmware/fetch.ts`) are fm1-emu's, MIT, Copyright (c) 2026 Joakim Eriksson
+(`src/engine/core/LICENSE`). The catalog snapshot comes from fm1-emu's list of the firmwares it
+runs, which follows the FM-1 Firmware Hub. Each firmware belongs to its author and keeps its own
+licence; the catalog links to each one's source.
+
+Thanks to the FM-1 community's reverse engineering, the FM-1 Firmware Hub, every firmware author,
+and [fm1-mobile-emu](https://github.com/hb3p8/fm1-mobile-emu) for showing how good the FM-1 can
+feel on a phone.

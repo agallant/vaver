@@ -1,0 +1,197 @@
+import { useEffect, useRef, useState } from "preact/hooks";
+import { CLOCKS } from "../engine/protocol";
+import { KEYBOARD_HELP } from "../input/keyboard";
+import type { Controller } from "./controller";
+import { formatSize } from "./Library";
+import type { Latency } from "./settings";
+import { useStore } from "./store";
+
+function ago(t: number): string {
+  const s = Math.round((Date.now() - t) / 1000);
+  if (s < 60) return "just now";
+  if (s < 3600) return `${Math.round(s / 60)} min ago`;
+  return new Date(t).toLocaleString();
+}
+
+export function Settings({ app }: { app: Controller }) {
+  const current = useStore(app.store, (s) => s.current);
+  const settings = useStore(app.store, (s) => s.settings);
+  const stats = useStore(app.store, (s) => s.stats);
+  const savedAt = useStore(app.store, (s) => s.savedAt);
+  const [withFirmware, setWithFirmware] = useState(true);
+  const [confirmErase, setConfirmErase] = useState(false);
+  const backup = useRef<HTMLInputElement>(null);
+  const [storage, setStorage] = useState<{ usage: number; quota: number; persisted: boolean } | null>(null);
+
+  useEffect(() => {
+    void (async () => {
+      const est = await navigator.storage?.estimate?.().catch(() => null);
+      const persisted = (await navigator.storage?.persisted?.().catch(() => false)) ?? false;
+      if (est) setStorage({ usage: est.usage ?? 0, quota: est.quota ?? 0, persisted });
+    })();
+  }, []);
+
+  const clockChanged = current !== null && current.mhz !== settings.mhz;
+
+  return (
+    <div class="settings">
+      <section aria-labelledby="s-now">
+        <h3 id="s-now">Now playing</h3>
+        {current ? (
+          <>
+            <p>
+              <strong>{current.name}</strong> {current.version} at {current.mhz} MHz
+            </p>
+            {stats && (
+              <dl class="stats">
+                <div><dt>Speed</dt><dd>{Math.round(stats.speed * 100)}%</dd></div>
+                <div><dt>Audio thread</dt><dd>{Math.round(stats.load * 100)}% busy</dd></div>
+                <div><dt>Compiled blocks</dt><dd>{stats.jitRegions}</dd></div>
+              </dl>
+            )}
+            {stats && stats.load > 0.9 && (
+              <p class="note warn">This device is struggling to keep up. A lower clock, or a larger audio buffer below, can help.</p>
+            )}
+            <div class="row">
+              <button type="button" class="button ghost" onClick={() => void app.restart()}>Restart firmware</button>
+            </div>
+          </>
+        ) : (
+          <p class="hint">Nothing is playing. Pick a firmware in the library.</p>
+        )}
+      </section>
+
+      <section aria-labelledby="s-saves">
+        <h3 id="s-saves">Saved work</h3>
+        {current ? (
+          <>
+            <p class="hint">
+              Patterns, patches and settings that {current.name} saves are kept on this device automatically
+              ({savedAt ? `last saved ${ago(savedAt)}` : "nothing saved yet"}). Back them up to keep a copy, or to move them to another device,
+              fm1-emu or its DAW plugin.
+            </p>
+            <label class="check">
+              <input type="checkbox" checked={withFirmware} onChange={(e) => setWithFirmware(e.currentTarget.checked)} />
+              Include the firmware in the backup
+            </label>
+          </>
+        ) : (
+          <p class="hint">Restore a .fm1save backup from Vaver or fm1-emu. One that includes its firmware needs nothing else.</p>
+        )}
+        <div class="row">
+          {current && <button type="button" class="button" onClick={() => void app.exportBackup(withFirmware)}>Export backup</button>}
+          <button type="button" class={`button${current ? " ghost" : ""}`} onClick={() => backup.current?.click()}>Import backup</button>
+          <input
+            ref={backup}
+            type="file"
+            class="visually-hidden"
+            tabIndex={-1}
+            aria-hidden="true"
+            onChange={(e) => {
+              const f = e.currentTarget.files?.[0];
+              e.currentTarget.value = "";
+              if (f) void app.importBackup(f);
+            }}
+          />
+        </div>
+        {current && (
+          <div class="row">
+            {confirmErase ? (
+              <>
+                <span>Erase everything {current.name} saved?</span>
+                <button type="button" class="button danger" onClick={() => { setConfirmErase(false); void app.eraseSave(); }}>Erase</button>
+                <button type="button" class="button ghost" onClick={() => setConfirmErase(false)}>Cancel</button>
+              </>
+            ) : (
+              <button type="button" class="button ghost danger-text" onClick={() => setConfirmErase(true)}>Erase saved work…</button>
+            )}
+          </div>
+        )}
+      </section>
+
+      <section aria-labelledby="s-sound">
+        <h3 id="s-sound">Sound</h3>
+        <div class="field">
+          <label for="clock">Emulated clock</label>
+          <select id="clock" value={settings.mhz} onChange={(e) => app.updateSettings({ mhz: Number(e.currentTarget.value) })}>
+            {CLOCKS.map((c) => (
+              <option key={c} value={c}>{c} MHz{c === 240 ? " (as the FM-1)" : ""}</option>
+            ))}
+          </select>
+        </div>
+        <p class="hint">
+          Lower clocks use less battery; a firmware that needs more runs at what it needs.
+          {clockChanged && ` ${current.name} runs at ${current.mhz} MHz; restart it after changing the clock.`}
+        </p>
+        <div class="field">
+          <label for="latency">Audio buffer</label>
+          <select id="latency" value={settings.latency} onChange={(e) => app.updateSettings({ latency: e.currentTarget.value as Latency })}>
+            <option value="interactive">Small (quickest response)</option>
+            <option value="balanced">Medium</option>
+            <option value="playback">Large (fewest dropouts)</option>
+          </select>
+        </div>
+        <p class="hint">A new buffer size applies when Vaver next opens.</p>
+      </section>
+
+      <section aria-labelledby="s-display">
+        <h3 id="s-display">Display</h3>
+        <label class="check">
+          <input type="checkbox" checked={settings.keyHints} onChange={(e) => app.updateSettings({ keyHints: e.currentTarget.checked })} />
+          Show computer keyboard letters on the keys
+        </label>
+      </section>
+
+      <section aria-labelledby="s-storage">
+        <h3 id="s-storage">Storage</h3>
+        {storage && (
+          <p class="hint">
+            Using {formatSize(storage.usage)}{storage.quota ? ` of ${formatSize(storage.quota)}` : ""}.{" "}
+            {storage.persisted
+              ? "The browser will keep Vaver's data."
+              : "Browsers can clear data of sites not installed to the home screen; install Vaver, or export backups."}
+          </p>
+        )}
+        {storage && !storage.persisted && (
+          <button
+            type="button"
+            class="button ghost"
+            onClick={async () => {
+              const ok = await app.persistStorage();
+              setStorage({ ...storage, persisted: ok });
+              app.toast(ok ? "The browser will keep Vaver's data." : "The browser did not agree. Installing Vaver usually helps.");
+            }}
+          >
+            Ask to keep data
+          </button>
+        )}
+      </section>
+
+      <section aria-labelledby="s-keys">
+        <h3 id="s-keys">Keyboard shortcuts</h3>
+        <dl class="shortcuts">
+          {KEYBOARD_HELP.map(([k, v]) => (
+            <div key={k}><dt><kbd>{k}</kbd></dt><dd>{v}</dd></div>
+          ))}
+        </dl>
+      </section>
+
+      <section aria-labelledby="s-about">
+        <h3 id="s-about">About</h3>
+        <p>
+          Vaver plays firmware for the M-VAVE FM-1 on any device, offline. Its emulator core is{" "}
+          <a href="https://github.com/joakimeriksson/fm1-emu" target="_blank" rel="noopener">fm1-emu</a> by Joakim Eriksson
+          (MIT), which emulates the FM-1's processor, so firmware runs unchanged.
+        </p>
+        <p class="hint">
+          Firmwares belong to their authors and keep their own licences. Vaver is a fan project, not affiliated with
+          M-VAVE; M-VAVE and FM-1 are trademarks of their owners.
+        </p>
+        <p class="hint build">
+          Build {__BUILD_LABEL__} · <code>{__BUILD_SHA__.slice(0, 7)}</code> ·{" "}
+          <a href="https://github.com/agallant/vaver" target="_blank" rel="noopener">Source</a>
+        </p>
+      </section>
+    </div>
+  );
+}
