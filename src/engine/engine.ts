@@ -76,6 +76,11 @@ export class Engine {
   private session: Session | null = null;
   /** The session the worklet has booted and runs: what a failed boot goes back to. */
   private confirmed: Session | null = null;
+  /**
+   * Boots sent to the worklet that it has neither confirmed nor failed, by seq: one that a newer
+   * boot overtook can still finish before the worklet sees the newer one, and then it runs.
+   */
+  private sent = new Map<number, Session>();
   private frameListeners = new Set<FrameListener>();
   private releaseListeners = new Set<() => void>();
   private down = new Uint8Array(LED_COUNT);
@@ -181,6 +186,7 @@ export class Engine {
       this.releaseAll();
       const seq = ++this.seq;
       this.session = { seq, hash: req.hash, name: req.name, mhz: req.mhz, base: null };
+      this.sent.set(seq, this.session);
       this.statWindow = { started: performance.now(), busy: 0, emulated: 0, starved: 0 };
       this.setState("booting");
       const pkg = req.bytes.slice().buffer;
@@ -228,6 +234,7 @@ export class Engine {
     this.send({ type: "stop" });
     this.session = null;
     this.confirmed = null;
+    this.sent.clear();
     for (const resolve of this.requests.values()) resolve({ flash: null, error: "The firmware stopped." });
     this.requests.clear();
     this.setState("idle");
@@ -339,9 +346,12 @@ export class Engine {
         return;
       }
       case "booted": {
-        if (s && m.seq === s.seq) {
-          s.base = m.base;
-          this.confirmed = s;
+        // The worklet now runs this boot, even one that was overtaken here; the older ones never will.
+        const booted = this.sent.get(m.seq);
+        if (booted) {
+          booted.base = m.base;
+          this.confirmed = booted;
+          for (const seq of this.sent.keys()) if (seq <= m.seq) this.sent.delete(seq);
         }
         this.bootWaiters.get(m.seq)?.resolve();
         this.bootWaiters.delete(m.seq);
@@ -361,6 +371,9 @@ export class Engine {
       case "flash-changed":
         return;
       case "error": {
+        if (m.seq !== undefined) this.sent.delete(m.seq);
+        // The emulator crashed: the worklet runs nothing a failed boot could go back to.
+        if (m.fatal && m.seq === this.confirmed?.seq) this.confirmed = null;
         const waiter = m.seq !== undefined ? this.bootWaiters.get(m.seq) : undefined;
         if (waiter) {
           this.bootWaiters.delete(m.seq!);
