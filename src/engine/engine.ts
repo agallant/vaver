@@ -107,6 +107,11 @@ export class Engine {
     return this.session;
   }
 
+  /** The firmware the worklet runs now: the one a failed boot of `running` falls back to. */
+  get booted(): Session | null {
+    return this.confirmed;
+  }
+
   /** Whether sound has been unlocked by a user gesture. */
   get unlocked(): boolean {
     return this.ctx !== null && this.ctx.state === "running";

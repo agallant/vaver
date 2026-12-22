@@ -130,6 +130,28 @@ export class Db {
     return this.write("library", entry.id, entry);
   }
 
+  /**
+   * Note that a firmware was played, only if its entry is still there for the same package: one
+   * removed or replaced meanwhile is not brought back. One transaction, so a removal or
+   * replacement lands wholly before or after it. True if the entry was updated.
+   */
+  async markPlayed(id: string, hash: string, playedAt: number): Promise<boolean> {
+    const db = await this.open();
+    const tx = db.transaction("library", "readwrite");
+    const library = tx.objectStore("library");
+    let updated = false;
+    // A callback, not an await: the transaction must not see an idle moment between requests.
+    const get = library.get(id);
+    get.onsuccess = () => {
+      const entry = get.result as LibraryEntry | undefined;
+      if (!entry || entry.hash !== hash) return;
+      library.put({ ...entry, playedAt }, id);
+      updated = true;
+    };
+    await done(tx);
+    return updated;
+  }
+
   library(): Promise<LibraryEntry[]> {
     return this.all<LibraryEntry>("library");
   }

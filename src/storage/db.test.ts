@@ -24,6 +24,21 @@ describe("Db", () => {
     expect((await db.library()).map((e) => e.id).sort()).toEqual(["catalog:x", "file:old"]);
   });
 
+  it("marks a play only on an entry that is still there for the same package", async () => {
+    const db = new Db(indexedDB);
+    await db.addToLibrary(entry("p", "h3"), new Uint8Array([3]));
+    expect(await db.markPlayed("p", "h3", 7)).toBe(true);
+    expect((await db.getEntry("p"))?.playedAt).toBe(7);
+    // Replaced by a newer version: the newer entry is left as it is.
+    await db.addToLibrary(entry("p", "h4"), new Uint8Array([4]));
+    expect(await db.markPlayed("p", "h3", 8)).toBe(false);
+    expect(await db.getEntry("p")).toMatchObject({ hash: "h4", playedAt: 0 });
+    // Removed: not brought back.
+    await db.removeFromLibrary("p");
+    expect(await db.markPlayed("p", "h4", 9)).toBe(false);
+    expect(await db.getEntry("p")).toBeUndefined();
+  });
+
   it("stores saves and values", async () => {
     const db = new Db(indexedDB);
     await db.putSave({ hash: "h2", sectors: [], revision: 1, updatedAt: 5 });
