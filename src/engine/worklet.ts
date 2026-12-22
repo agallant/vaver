@@ -285,6 +285,8 @@ class Fm1Processor extends Processor {
       // Its statistics go on from where they were, not from the boot given up.
       this.lastMs = p.lastMs;
       this.lastStarved = p.lastStarved;
+      this.reportFrames = 0;
+      this.busy = 0;
     } else {
       this.x = null;
     }

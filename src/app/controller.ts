@@ -649,6 +649,12 @@ export class Controller {
     // on; once it is the firmware running, it is stopped.
     if (this.starting?.id === entry.id) this.cancelStart(entry);
     else if (this.state.current?.id === entry.id) this.stopEngine();
+    else if ([this.engine.booted, this.engine.running].some((r) => r?.hash === entry.hash)) {
+      // It still runs underneath another firmware that is starting, and comes back if that
+      // start fails: it stays until the start settles, so it can be restarted then.
+      this.toast(`${entry.name} is still playing while another firmware starts. Remove it once that one has started.`, "info");
+      return;
+    }
     await this.db.removeFromLibrary(entry.id);
     this.store.set((s) => ({
       library: s.library.filter((e) => e.id !== entry.id),
