@@ -117,6 +117,14 @@ class Fm1Processor extends Processor {
   private observedRevision = 0;
   private flashChangedAt = 0;
   private lastSnapshot = 0;
+  /**
+   * The firmware the last boot replaced, kept (paused, as the switch left it) until the page
+   * commits that boot, so that giving the boot up late can go back to it.
+   */
+  private previous: {
+    x: CoreExports; seq: number; mhz: number; jit: JitStats; budget: number; playing: boolean;
+    paused: boolean; flashRevision: number; observedRevision: number;
+  } | null = null;
 
   constructor() {
     super();
@@ -143,17 +151,24 @@ class Fm1Processor extends Processor {
     }
     if (m.type === "cancel") {
       // A boot finishes in one step once its module is instantiated, so one still in progress
-      // has not touched the running firmware: dropping it keeps that firmware as it is. One that
-      // has finished has already said so ("booted"), and the page deals with that.
+      // has not touched the running firmware: dropping it keeps that firmware as it is.
       if (this.bootingSeq === m.seq) {
         ++this.bootToken;
         this.bootingSeq = null;
+      } else if (this.seq === m.seq && this.x) {
+        // Finished, not yet committed: go back to the firmware it replaced, as it was.
+        this.goBack();
       }
+      return;
+    }
+    if (m.type === "commit") {
+      if (this.seq === m.seq) this.previous = null;
       return;
     }
     if (m.type === "stop") {
       ++this.bootToken;
       this.bootingSeq = null;
+      this.previous = null;
       this.x = null;
       this.dropSnapshots();
       return;
@@ -218,6 +233,10 @@ class Fm1Processor extends Processor {
     if (m.syx?.byteLength && x.fm1_load_syx(copy(m.syx), m.syx.byteLength) === 1) {
       throw new Error("This firmware cannot load that DX7 bank.");
     }
+    this.previous = this.x ? {
+      x: this.x, seq: this.seq, mhz: this.mhz, jit: this.jit, budget: this.budget, playing: this.playing,
+      paused: this.paused, flashRevision: this.flashRevision, observedRevision: this.observedRevision,
+    } : null;
     this.x = x;
     this.seq = m.seq;
     this.mhz = m.mhz;
@@ -239,6 +258,31 @@ class Fm1Processor extends Processor {
     const base = new Uint8Array(x.memory.buffer, x.fm1_flash_base(), len).slice();
     const flash = new Uint8Array(x.memory.buffer, x.fm1_flash(), len).slice();
     this.post({ type: "booted", seq: m.seq, base, flash }, [base.buffer, flash.buffer]);
+  }
+
+  /** Give up the firmware booted last for the one it replaced (or none), and say so. */
+  private goBack(): void {
+    const cancelled = this.seq;
+    const p = this.previous;
+    this.previous = null;
+    this.dropSnapshots();
+    if (p) {
+      this.x = p.x;
+      this.seq = p.seq;
+      this.mhz = p.mhz;
+      this.jit = p.jit;
+      this.budget = p.budget;
+      this.playing = p.playing;
+      this.paused = p.paused;
+      this.flashRevision = p.flashRevision;
+      this.observedRevision = p.observedRevision;
+    } else {
+      this.x = null;
+    }
+    this.views = null;
+    this.lcdRevision = -1;
+    this.flashChangedAt = this.lastSnapshot = now();
+    this.post({ type: "cancelled", seq: cancelled, restored: p ? p.seq : null });
   }
 
   private observeFlash(x: CoreExports): number {

@@ -50,8 +50,13 @@ export type ToWorklet =
   | { type: "resume" }
   | { type: "snapshot"; seq: number; request: number; pause?: boolean }
   | { type: "stop" }
-  /** Give up the boot of this seq if it has not finished yet, keeping the firmware running. */
-  | { type: "cancel"; seq: number };
+  /**
+   * Give up the boot of this seq: dropped if still in progress, or, if it has finished and not
+   * been committed, replaced again by the firmware it replaced (answered with "cancelled").
+   */
+  | { type: "cancel"; seq: number }
+  /** The page has taken the boot of this seq: the firmware it replaced can go. */
+  | { type: "commit"; seq: number };
 
 export interface JitStats {
   regions: number;
@@ -85,4 +90,6 @@ export type FromWorklet =
   | { type: "booted"; seq: number; base: Uint8Array; flash: Uint8Array }
   | { type: "flash-changed"; seq: number }
   | { type: "snapshot"; seq: number; request?: number; flash?: Uint8Array; unavailable?: boolean; error?: string }
-  | { type: "error"; seq?: number; fatal?: boolean; message: string };
+  | { type: "error"; seq?: number; fatal?: boolean; message: string }
+  /** A finished boot was given up: `restored` is the seq running again, or null for none. */
+  | { type: "cancelled"; seq: number; restored: number | null };

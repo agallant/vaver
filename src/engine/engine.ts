@@ -91,7 +91,7 @@ export class Engine {
   private generation = 0;
   /** Ends the wait of a boot still loading the core or unlocking sound, when it is overtaken. */
   private cancelStart: (() => void) | null = null;
-  /** A boot given up after it was sent: if the worklet finished it anyway, it is stopped. */
+  /** A boot given up after it was sent: the worklet drops it, or goes back from it. */
   private cancelledSeq: number | null = null;
   private statWindow = { started: 0, busy: 0, emulated: 0, starved: 0 };
   private _state: EngineState = "idle";
@@ -236,7 +236,8 @@ export class Engine {
       this.setState(this.session ? "running" : "idle");
       return;
     }
-    // Sent, not yet booted: the worklet drops it unless it has just finished it.
+    // Sent, not yet booted here: the worklet drops it, or, if it has just finished it, goes back
+    // to the firmware it replaced (which it keeps until this page commits the boot).
     const sent = this.session;
     if (!sent || sent === this.confirmed || !this.sent.has(sent.seq)) return;
     this.send({ type: "cancel", seq: sent.seq });
@@ -369,6 +370,8 @@ export class Engine {
       case "booted": {
         // The worklet now runs this boot, even one that was overtaken here; the older ones never will.
         const booted = this.sent.get(m.seq);
+        // Given up after it was sent: the worklet goes back from it when the cancel arrives.
+        if (m.seq === this.cancelledSeq) return;
         if (booted) {
           booted.base = m.base;
           this.confirmed = booted;
@@ -376,15 +379,14 @@ export class Engine {
         }
         this.bootWaiters.get(m.seq)?.resolve();
         this.bootWaiters.delete(m.seq);
-        // Given up, but the worklet had already finished it, replacing the firmware from before.
-        // Unless a newer boot replaces it in turn, stop it: nothing here wants it to run.
-        if (m.seq === this.cancelledSeq) {
-          this.cancelledSeq = null;
-          if (this.state !== "starting" && this.state !== "booting") {
-            this.stop();
-            this.events.restored();
-          }
-        }
+        // This page has it now: the worklet can let the firmware it replaced go.
+        this.send({ type: "commit", seq: m.seq });
+        return;
+      }
+      case "cancelled": {
+        if (m.seq === this.cancelledSeq) this.cancelledSeq = null;
+        // Nothing to go back to: the worklet runs nothing now.
+        if (m.restored === null && this.confirmed === null && this.session === null) this.setState("idle");
         return;
       }
       case "snapshot": {
