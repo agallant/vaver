@@ -1,5 +1,5 @@
-import { describe, expect, it } from "vitest";
-import { HeldNotes, rewriteMidi } from "./midi";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { HeldNotes, MidiIn, rewriteMidi } from "./midi";
 
 describe("rewriteMidi", () => {
   it("passes channel and real-time messages on", () => {
@@ -46,5 +46,69 @@ describe("HeldNotes", () => {
     held.track([0xf8]);
     held.track([0xc0, 5]);
     expect(held.release()).toEqual([]);
+  });
+});
+
+describe("MidiIn", () => {
+  // A stand-in for Web MIDI: inputs that can send and be unplugged.
+  function fakeMidi() {
+    const inputs = new Map<string, { id: string; name: string; state: string; onmidimessage: ((e: unknown) => void) | null }>();
+    const access = { inputs, onstatechange: null as (() => void) | null };
+    const add = (id: string) => inputs.set(id, { id, name: id, state: "connected", onmidimessage: null });
+    add("a");
+    add("b");
+    vi.stubGlobal("navigator", { requestMIDIAccess: () => Promise.resolve(access) });
+    return {
+      play: (id: string, data: number[]) => inputs.get(id)?.onmidimessage?.({ data: Uint8Array.from(data) }),
+      unplug: (id: string) => {
+        inputs.delete(id);
+        access.onstatechange?.();
+      },
+    };
+  }
+
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("releases only what an unplugged input left on", async () => {
+    const midi = fakeMidi();
+    const sent: number[][] = [];
+    const input = new MidiIn((bytes) => sent.push(bytes));
+    await input.use("all", 0);
+    midi.play("a", [0x90, 60, 100]);
+    midi.play("b", [0x90, 64, 100]);
+    midi.play("a", [0xb0, 64, 127]);
+    sent.length = 0;
+    midi.unplug("a");
+    expect(sent).toEqual([
+      [0x80, 60, 0],
+      [0xb0, 64, 0],
+    ]);
+  });
+
+  it("releases held notes on a channel change, on the old channel", async () => {
+    const midi = fakeMidi();
+    const sent: number[][] = [];
+    const input = new MidiIn((bytes) => sent.push(bytes));
+    await input.use("a", 2);
+    midi.play("a", [0x90, 60, 100]);
+    sent.length = 0;
+    await input.use("a", 3);
+    expect(sent).toEqual([[0x81, 60, 0]]);
+  });
+
+  it("does not ask again after a refusal unless asked to", async () => {
+    let asked = 0;
+    vi.stubGlobal("navigator", {
+      requestMIDIAccess: () => {
+        asked++;
+        return Promise.reject(new Error("denied"));
+      },
+    });
+    const input = new MidiIn(() => {});
+    await expect(input.use("all", 0)).rejects.toThrow();
+    await input.use("all", 0, false);
+    expect(asked).toBe(1);
+    await expect(input.use("all", 0, true)).rejects.toThrow();
+    expect(asked).toBe(2);
   });
 });

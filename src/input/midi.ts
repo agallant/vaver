@@ -69,7 +69,8 @@ export class MidiIn {
   private asking: Promise<MIDIAccess | null> | null = null;
   private choice: MidiChoice = "";
   private channel = 0;
-  private held = new HeldNotes();
+  /** What each input (by id) has left on, so one that goes away can be released alone. */
+  private held = new Map<string, HeldNotes>();
   /** The browser refused access; asked again only when the user asks. */
   private denied = false;
   private listeners = new Set<() => void>();
@@ -117,6 +118,7 @@ export class MidiIn {
       this.asking ??= navigator.requestMIDIAccess({ sysex: false }).then(
         (access) => {
           access.onstatechange = () => {
+            this.releaseGone(access);
             this.attach();
             this.changed();
           };
@@ -135,23 +137,35 @@ export class MidiIn {
 
   /** Release what the old route left on, before its releases stop arriving or change channel. */
   private releaseHeld(): void {
-    for (const bytes of this.held.release()) this.send(bytes);
+    for (const notes of this.held.values()) for (const bytes of notes.release()) this.send(bytes);
+    this.held.clear();
+  }
+
+  /** Release what an input left on when it disconnects, since its releases can no longer arrive. */
+  private releaseGone(access: MIDIAccess): void {
+    for (const [id, notes] of this.held) {
+      if (access.inputs.get(id)?.state === "connected") continue;
+      for (const bytes of notes.release()) this.send(bytes);
+      this.held.delete(id);
+    }
   }
 
   private attach(): void {
     if (!this.access) return;
     for (const input of this.access.inputs.values()) {
       const on = this.choice === "all" || input.id === this.choice;
-      input.onmidimessage = on ? (e: MIDIMessageEvent) => this.receive(e) : null;
+      input.onmidimessage = on ? (e: MIDIMessageEvent) => this.receive(input.id, e) : null;
     }
   }
 
-  private receive(e: MIDIMessageEvent): void {
+  private receive(id: string, e: MIDIMessageEvent): void {
     if (!e.data) return;
     const bytes = rewriteMidi(e.data, this.channel);
     if (!bytes) return;
     this.lastMessageAt = performance.now();
-    this.held.track(bytes);
+    let notes = this.held.get(id);
+    if (!notes) this.held.set(id, (notes = new HeldNotes()));
+    notes.track(bytes);
     this.send(bytes);
   }
 }
