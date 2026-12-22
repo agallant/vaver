@@ -10,6 +10,7 @@ import { checkPackage, fileStem } from "../firmware/fwsc";
 import { Db, sha256, type LibraryEntry, type Source } from "../storage/db";
 import { exportSave, parseSave, type Sector } from "../storage/flash";
 import { loadSettings, storeSettings, type Settings } from "./settings";
+import { reconcileShown } from "./reconcile";
 import { Store } from "./store";
 
 export type Sheet = null | "library" | "settings";
@@ -84,8 +85,8 @@ export class Controller {
   private switchToken = 0;
   /** Rejects the waits of the switch in progress, when a stop or a newer switch overtakes it. */
   private cancelSwitch: (() => void) | null = null;
-  /** What the engine is running, as last started: restored when a switch away from it fails. */
-  private live: Current | null = null;
+  /** What each firmware was shown as when a switch started it: restored when a switch away fails. */
+  private started = new Map<string, Current>();
   private savedAts = new Map<string, number>();
   /** Set while an app update is being applied: no firmware starts until the page reloads. */
   private updating = false;
@@ -312,11 +313,11 @@ export class Controller {
       savedAt: save?.updatedAt ?? 0,
     });
     this.savedAts.set(entry.hash, save?.updatedAt ?? 0);
+    if (this.state.current) this.started.set(entry.hash, this.state.current);
     // A newer switch settles this one at once, even while the worklet is still booting it.
     const booting = this.engine.boot({ hash: entry.hash, name: entry.name, bytes, sectors: save?.sectors ?? [], mhz });
     booting.catch(() => {});
     await sw.wait(booting);
-    this.live = this.state.current;
     const played = { ...entry, playedAt: Date.now() };
     await this.db.putEntry(played).catch(() => {});
     if (!sw.live()) return;
@@ -329,17 +330,12 @@ export class Controller {
    * what the engine really runs: the firmware from before, or nothing (with the start offer).
    */
   private reconcile(): void {
-    const running = this.engine.running;
-    const cur = this.state.current;
-    if ((running?.hash ?? null) === (cur?.hash ?? null)) return;
-    const live = running && this.live?.hash === running.hash ? this.live : null;
-    const pending = live ? null : (cur ? this.state.library.find((e) => e.id === cur.id) ?? null : this.state.pending);
-    this.store.set({ current: live, pending, stats: null, savedAt: live ? this.savedAts.get(live.hash) ?? 0 : 0 });
+    const shown = reconcileShown(this.engine.running?.hash ?? null, this.state, this.started, this.state.library, this.savedAts);
+    if (shown) this.store.set({ ...shown, stats: null });
   }
 
   /** Stop the firmware, and any switch to another still on its way. */
   private stopEngine(): void {
-    this.live = null;
     this.cancelSwitch?.();
     this.cancelSwitch = null;
     this.switchToken++;
