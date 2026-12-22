@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { LibraryEntry } from "../storage/db";
 import type { Current } from "./controller";
-import { entryNow, findVersion, keptStart, reconcileShown, startedKey } from "./reconcile";
+import { entryNow, findVersion, keptStart, rebindStarted, reconcileShown, startedKey } from "./reconcile";
 
 const cur = (id: string): Current => ({ id, name: id, version: "", hash: `h-${id}`, mhz: 120 });
 const entry = (id: string) => ({ id, name: id, hash: `h-${id}` }) as unknown as LibraryEntry;
@@ -80,5 +80,18 @@ describe("keptStart", () => {
     const s = { id: "catalog:x", hash: "old" };
     expect(keptStart(s, "catalog:x", undefined)).toBe(s);
     expect(keptStart(null, "catalog:x", kept)).toBeNull();
+  });
+});
+
+describe("rebindStarted", () => {
+  it("moves the old version's records to its kept entry and leaves the rest", () => {
+    const old = { ...cur("x"), hash: "old" };
+    const fresh = { ...cur("x"), hash: "new" };
+    const other = cur("y");
+    const started = startedOf(old, fresh, other);
+    rebindStarted(started, "x", { id: "file:old", name: "x (old version)", hash: "old" });
+    expect(started.get(startedKey("old", 120))).toEqual({ ...old, id: "file:old", name: "x (old version)" });
+    expect(started.get(startedKey("new", 120))).toEqual(fresh);
+    expect(started.get(startedKey(other.hash, 120))).toEqual(other);
   });
 });

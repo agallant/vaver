@@ -10,7 +10,7 @@ import { checkPackage, fileStem } from "../firmware/fwsc";
 import { Db, sha256, type LibraryEntry, type Source } from "../storage/db";
 import { exportSave, parseSave, type Sector } from "../storage/flash";
 import { loadSettings, storeSettings, type Settings } from "./settings";
-import { entryNow, findVersion, keptStart, reconcileShown, startedKey, type Start } from "./reconcile";
+import { entryNow, findVersion, keptStart, rebindStarted, reconcileShown, startedKey, type Start } from "./reconcile";
 import { Store } from "./store";
 
 
@@ -628,9 +628,13 @@ export class Controller {
       pending: s.pending?.id === id ? entry : s.pending,
       ...(rebind && s.current ? { current: { ...s.current, id: k.id, name: k.name } } : {}),
     }));
-    if (rebind && this.state.current) {
-      this.started.set(startedKey(k.hash, this.state.current.mhz), this.state.current);
-      if (this.state.settings.last === id) this.updateSettings({ last: k.id });
+    if (k) {
+      // Also where the old version would show again if a start of another firmware fails (it
+      // still runs underneath), and what reopening Vaver picks while it is the firmware running.
+      rebindStarted(this.started, id, k);
+      if (rebind && this.state.current) this.started.set(startedKey(k.hash, this.state.current.mhz), this.state.current);
+      const runs = [this.engine.booted, this.engine.running, this.state.current].some((r) => r?.hash === k.hash);
+      if (runs && this.state.settings.last === id) this.updateSettings({ last: k.id });
     }
     if (k) {
       this.toast(`${entry.name} ${entry.version} starts without the work saved in ${replaced?.version || "the old version"}. The old version stays in your library as "${k.name}" to play or export it.`, "info");

@@ -69,3 +69,15 @@ export function keptStart(start: Start | null, replacedId: string, kept: { id: s
   if (!start || !kept || start.id !== replacedId || start.hash !== kept.hash) return start;
   return { id: kept.id, hash: kept.hash };
 }
+
+/**
+ * Moves what firmware was shown as when it started, for a version of entry `replacedId` that is
+ * now `kept` as an entry of its own, onto the kept entry.
+ */
+export function rebindStarted<C extends { id: string; name: string; hash: string }>(
+  started: Map<string, C>, replacedId: string, kept: { id: string; name: string; hash: string },
+): void {
+  for (const [key, c] of started) {
+    if (c.id === replacedId && c.hash === kept.hash) started.set(key, { ...c, id: kept.id, name: kept.name });
+  }
+}
