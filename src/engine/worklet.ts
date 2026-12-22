@@ -123,7 +123,7 @@ class Fm1Processor extends Processor {
    */
   private previous: {
     x: CoreExports; seq: number; mhz: number; jit: JitStats; budget: number; playing: boolean;
-    paused: boolean; flashRevision: number; observedRevision: number;
+    paused: boolean; flashRevision: number; observedRevision: number; lastMs: number; lastStarved: number;
   } | null = null;
 
   constructor() {
@@ -156,9 +156,13 @@ class Fm1Processor extends Processor {
         ++this.bootToken;
         this.bootingSeq = null;
         this.post({ type: "cancelled", seq: m.seq, restored: this.x ? this.seq : null });
-      } else if (this.seq === m.seq && this.x) {
-        // Finished, not yet committed: go back to the firmware it replaced, as it was.
+      } else if (this.seq === m.seq && (this.x || this.previous)) {
+        // Finished, not yet committed: go back to the firmware it replaced, as it was (also if
+        // the boot given up has crashed since).
         this.goBack();
+      } else {
+        // Already gone (it failed, or was replaced): what runs stays, and the page hears so.
+        this.post({ type: "cancelled", seq: m.seq, restored: this.x ? this.seq : null });
       }
       return;
     }
@@ -237,6 +241,7 @@ class Fm1Processor extends Processor {
     this.previous = this.x ? {
       x: this.x, seq: this.seq, mhz: this.mhz, jit: this.jit, budget: this.budget, playing: this.playing,
       paused: this.paused, flashRevision: this.flashRevision, observedRevision: this.observedRevision,
+      lastMs: this.lastMs, lastStarved: this.lastStarved,
     } : null;
     this.x = x;
     this.seq = m.seq;
@@ -277,6 +282,9 @@ class Fm1Processor extends Processor {
       this.paused = p.paused;
       this.flashRevision = p.flashRevision;
       this.observedRevision = p.observedRevision;
+      // Its statistics go on from where they were, not from the boot given up.
+      this.lastMs = p.lastMs;
+      this.lastStarved = p.lastStarved;
     } else {
       this.x = null;
     }
