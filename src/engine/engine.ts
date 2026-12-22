@@ -112,6 +112,11 @@ export class Engine {
     return this.confirmed;
   }
 
+  /** Whether the boot in progress can still be given up with the running firmware kept. */
+  get cancellable(): boolean {
+    return this.cancelStart !== null;
+  }
+
   /** Whether sound has been unlocked by a user gesture. */
   get unlocked(): boolean {
     return this.ctx !== null && this.ctx.state === "running";

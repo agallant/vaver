@@ -573,8 +573,12 @@ export class Controller {
   }
 
   async remove(entry: LibraryEntry): Promise<void> {
-    if (this.state.current?.id === entry.id) this.stopEngine();
-    else if (this.starting === entry.id) this.cancelStart();
+    // A start of this entry that has not yet reached the worklet is given up, and the firmware
+    // from before goes on. Once it has, the worklet replaces that firmware (whose work was saved
+    // before the switch) whatever happens here, so the removed firmware is stopped instead.
+    const shown = this.state.current?.id === entry.id;
+    if (this.starting === entry.id && (!shown || this.engine.cancellable)) this.cancelStart();
+    else if (shown) this.stopEngine();
     await this.db.removeFromLibrary(entry.id);
     this.store.set((s) => ({
       library: s.library.filter((e) => e.id !== entry.id),
