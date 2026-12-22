@@ -111,6 +111,8 @@ export class Controller {
    * package it starts once the version is picked.
    */
   private starting: Start | null = null;
+  /** Library entries being removed: no play may pick them meanwhile. */
+  private removing = new Set<string>();
   /**
    * Library changes that replace a version, and the step of a play that picks the version it
    * starts, take turns here: a play sees the library either before a replacement or after it.
@@ -334,7 +336,7 @@ export class Controller {
    */
   private findVersion(entry: LibraryEntry): LibraryEntry {
     const found = findVersion(this.state.library, entry);
-    if (!found) throw new Error(`${entry.name} is no longer in your library.`);
+    if (!found || this.removing.has(found.id)) throw new Error(`${entry.name} is no longer in your library.`);
     return found;
   }
 
@@ -649,18 +651,23 @@ export class Controller {
     // on; once it is the firmware running, it is stopped.
     if (this.starting?.id === entry.id) this.cancelStart(entry);
     else if (this.state.current?.id === entry.id) this.stopEngine();
-    else if ([this.engine.booted, this.engine.running].some((r) => r?.hash === entry.hash)) {
+    else if (this.starting && [this.engine.booted, this.engine.running].some((r) => r?.hash === entry.hash)) {
       // It still runs underneath another firmware that is starting, and comes back if that
       // start fails: it stays until the start settles, so it can be restarted then.
       this.toast(`${entry.name} is still playing while another firmware starts. Remove it once that one has started.`, "info");
       return;
     }
-    await this.db.removeFromLibrary(entry.id);
-    this.store.set((s) => ({
-      library: s.library.filter((e) => e.id !== entry.id),
-      current: s.current?.id === entry.id ? null : s.current,
-      pending: s.pending?.id === entry.id ? null : s.pending,
-    }));
+    this.removing.add(entry.id);
+    try {
+      await this.db.removeFromLibrary(entry.id);
+      this.store.set((s) => ({
+        library: s.library.filter((e) => e.id !== entry.id),
+        current: s.current?.id === entry.id ? null : s.current,
+        pending: s.pending?.id === entry.id ? null : s.pending,
+      }));
+    } finally {
+      this.removing.delete(entry.id);
+    }
     this.toast(`Removed ${entry.name}. Its saved work stays on this device.`);
   }
 

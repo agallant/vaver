@@ -387,6 +387,8 @@ export class Engine {
       }
       case "cancelled": {
         this.cancelled.delete(m.seq);
+        // The worklet went back to a firmware, its statistics window starting afresh: so does this.
+        if (m.restored !== null) this.statWindow = { started: performance.now(), busy: 0, emulated: 0, starved: 0 };
         // Nothing to go back to: the worklet runs nothing now.
         if (m.restored === null && this.confirmed === null && this.session === null) this.setState("idle");
         return;
