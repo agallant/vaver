@@ -308,17 +308,24 @@ export class Controller {
     // Keep the current firmware's work before switching away from it.
     const leaving = this.engine.running;
     if (leaving) {
+      let snapshotted = false;
       try {
         await sw.wait(this.engine.saveNow(true));
+        snapshotted = true;
       } catch (e) {
         if (e instanceof BootCancelled) throw e;
         // Still writing its memory (or unreadable): switching now loses what it wrote since its
         // last save, so only a second try, soon after this warning, goes ahead.
-        const again = this.unsaved?.session === leaving && Date.now() - this.unsaved.at < UNSAVED_RETRY_MS;
+        const again = this.unsaved?.session === leaving && performance.now() - this.unsaved.at < UNSAVED_RETRY_MS;
         if (!again) {
-          this.unsaved = { session: leaving, at: Date.now() };
+          this.unsaved = { session: leaving, at: performance.now() };
           throw new Error(`${leaving.name}'s latest changes could not be saved: it is still writing to its memory. Switch again to leave it anyway.`, { cause: e });
         }
+      }
+      // The snapshot handed its sectors to persist(); a write that fails must stop the switch
+      // too (persist() has said why), and a retry takes and stores a fresh snapshot.
+      if (snapshotted && !(await sw.wait(this.lastPersist))) {
+        throw new Error(`${leaving.name}'s latest changes could not be stored on this device, so it keeps playing.`);
       }
       this.unsaved = null;
     }
