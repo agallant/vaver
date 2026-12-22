@@ -10,7 +10,7 @@ import { checkPackage, fileStem } from "../firmware/fwsc";
 import { Db, sha256, type LibraryEntry, type Source } from "../storage/db";
 import { exportSave, parseSave, type Sector } from "../storage/flash";
 import { loadSettings, storeSettings, type Settings } from "./settings";
-import { reconcileShown } from "./reconcile";
+import { reconcileShown, startedKey } from "./reconcile";
 import { Store } from "./store";
 
 export type Sheet = null | "library" | "settings";
@@ -114,6 +114,8 @@ export class Controller {
     this.engine = new Engine({
       state: (engine, detail) => this.store.set({ engine, engineDetail: detail ?? "" }),
       saved: (hash, sectors) => this.persist(hash, sectors),
+      // Also when the switch that started the failed boot has already been overtaken.
+      restored: () => this.reconcile(),
       stats: (stats) => this.store.set({ stats }),
     });
     addEventListener("online", () => {
@@ -313,7 +315,7 @@ export class Controller {
       savedAt: save?.updatedAt ?? 0,
     });
     this.savedAts.set(entry.hash, save?.updatedAt ?? 0);
-    if (this.state.current) this.started.set(entry.hash, this.state.current);
+    if (this.state.current) this.started.set(startedKey(entry.hash, this.state.current.mhz), this.state.current);
     // A newer switch settles this one at once, even while the worklet is still booting it.
     const booting = this.engine.boot({ hash: entry.hash, name: entry.name, bytes, sectors: save?.sectors ?? [], mhz });
     booting.catch(() => {});
@@ -330,7 +332,7 @@ export class Controller {
    * what the engine really runs: the firmware from before, or nothing (with the start offer).
    */
   private reconcile(): void {
-    const shown = reconcileShown(this.engine.running?.hash ?? null, this.state, this.started, this.state.library, this.savedAts);
+    const shown = reconcileShown(this.engine.running, this.state, this.started, this.state.library, this.savedAts);
     if (shown) this.store.set({ ...shown, stats: null });
   }
 

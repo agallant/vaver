@@ -32,6 +32,8 @@ export interface EngineEvents {
   state(state: EngineState, detail?: string): void;
   /** The firmware wrote flash: these sectors differ from its fresh package. */
   saved(hash: string, sectors: Sector[]): void;
+  /** A boot failed and the firmware the worklet still runs is the running one again. */
+  restored(): void;
   stats(stats: EngineStats): void;
 }
 
@@ -57,6 +59,7 @@ interface Session {
   seq: number;
   hash: string;
   name: string;
+  mhz: number;
   base: Uint8Array | null;
 }
 
@@ -71,6 +74,8 @@ export class Engine {
   private wasm: Promise<ArrayBuffer> | null = null;
   private seq = 0;
   private session: Session | null = null;
+  /** The session the worklet has booted and runs: what a failed boot goes back to. */
+  private confirmed: Session | null = null;
   private frameListeners = new Set<FrameListener>();
   private releaseListeners = new Set<() => void>();
   private down = new Uint8Array(LED_COUNT);
@@ -164,9 +169,6 @@ export class Engine {
     const generation = ++this.generation;
     this.cancelBoots();
     this.setState("starting");
-    // The session this boot replaced, once it has: the worklet keeps running it until the new
-    // firmware has booted, so a failed boot goes back to it.
-    let previous: Session | null | undefined;
     try {
       this.preload();
       const overtaken = new Promise<never>((_, reject) => {
@@ -178,8 +180,7 @@ export class Engine {
       this.cancelStart = null;
       this.releaseAll();
       const seq = ++this.seq;
-      previous = this.session;
-      this.session = { seq, hash: req.hash, name: req.name, base: null };
+      this.session = { seq, hash: req.hash, name: req.name, mhz: req.mhz, base: null };
       this.statWindow = { started: performance.now(), busy: 0, emulated: 0, starved: 0 };
       this.setState("booting");
       const pkg = req.bytes.slice().buffer;
@@ -197,10 +198,14 @@ export class Engine {
       // Stopped or overtaken: whatever failed belongs to a boot nobody waits for any more.
       if (error instanceof BootCancelled || generation !== this.generation) throw new BootCancelled();
       const message = error instanceof Error ? error.message : String(error);
-      if (previous !== undefined) this.session = previous;
+      // The worklet keeps running the firmware it last booted until a new one has booted (one
+      // that was overtaken before it did never will), so that is what runs again.
+      const replaced = this.session !== this.confirmed;
+      this.session = this.confirmed;
       // With a firmware still running, the failure is the caller's to report; it goes on running.
       if (this.session) this.setState("running");
       else this.setState("error", message);
+      if (replaced) this.events.restored();
       throw error instanceof Error ? error : new Error(message);
     }
   }
@@ -222,6 +227,7 @@ export class Engine {
     this.releaseAll();
     this.send({ type: "stop" });
     this.session = null;
+    this.confirmed = null;
     for (const resolve of this.requests.values()) resolve({ flash: null, error: "The firmware stopped." });
     this.requests.clear();
     this.setState("idle");
@@ -333,7 +339,10 @@ export class Engine {
         return;
       }
       case "booted": {
-        if (s && m.seq === s.seq) s.base = m.base;
+        if (s && m.seq === s.seq) {
+          s.base = m.base;
+          this.confirmed = s;
+        }
         this.bootWaiters.get(m.seq)?.resolve();
         this.bootWaiters.delete(m.seq);
         return;

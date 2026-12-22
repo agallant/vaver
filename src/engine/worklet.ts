@@ -132,6 +132,8 @@ class Fm1Processor extends Processor {
       const token = ++this.bootToken;
       this.boot(m, token).catch((err: unknown) => {
         if (token !== this.bootToken) return;
+        // The page shows the firmware still running again: send its whole display.
+        this.lcdRevision = -1;
         this.post({ type: "error", seq: m.seq, message: String(err instanceof Error ? err.message : err) });
       });
       return;
@@ -157,6 +159,7 @@ class Fm1Processor extends Processor {
         // A pause still queued belongs to a switch that was overtaken or failed (every switch that
         // sends resume has settled its own): answer it and drop it, so it cannot pause again.
         this.paused = false;
+        this.lcdRevision = -1;
         for (const req of this.snapshots.filter((r) => r.pause)) {
           if (req.request !== undefined) this.post({ type: "snapshot", seq: this.seq, request: req.request, unavailable: true });
         }
