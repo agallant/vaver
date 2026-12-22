@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { LibraryEntry } from "../storage/db";
 import type { Current } from "./controller";
-import { findVersion, reconcileShown, startedKey } from "./reconcile";
+import { entryNow, findVersion, reconcileShown, startedKey } from "./reconcile";
 
 const cur = (id: string): Current => ({ id, name: id, version: "", hash: `h-${id}`, mhz: 120 });
 const entry = (id: string) => ({ id, name: id, hash: `h-${id}` }) as unknown as LibraryEntry;
@@ -50,5 +50,19 @@ describe("findVersion", () => {
   });
   it("finds nothing for a removed entry", () => {
     expect(findVersion([v("catalog:y", "y")], v("catalog:x", "old"))).toBeUndefined();
+  });
+});
+
+describe("entryNow", () => {
+  const v = (id: string, hash: string) => ({ id, hash });
+  it("keeps an entry that is unchanged", () => {
+    expect(entryNow([v("catalog:x", "old")], v("catalog:x", "old"))).toEqual(v("catalog:x", "old"));
+  });
+  it("moves a replaced version to the entry it was kept as, not to its replacement", () => {
+    const lib = [v("catalog:x", "new"), v("file:old", "old")];
+    expect(entryNow(lib, v("catalog:x", "old"))).toEqual(v("file:old", "old"));
+  });
+  it("leaves an entry no longer in the library as it was", () => {
+    expect(entryNow([v("catalog:x", "new")], v("catalog:x", "old"))).toEqual(v("catalog:x", "old"));
   });
 });

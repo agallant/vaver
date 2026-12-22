@@ -10,7 +10,7 @@ import { checkPackage, fileStem } from "../firmware/fwsc";
 import { Db, sha256, type LibraryEntry, type Source } from "../storage/db";
 import { exportSave, parseSave, type Sector } from "../storage/flash";
 import { loadSettings, storeSettings, type Settings } from "./settings";
-import { findVersion, reconcileShown, startedKey } from "./reconcile";
+import { entryNow, findVersion, reconcileShown, startedKey } from "./reconcile";
 import { Store } from "./store";
 
 
@@ -405,6 +405,9 @@ export class Controller {
     const catalogEntry = entry.catalogId ? this.catalogEntry(entry.catalogId) : undefined;
     const mhz = Math.max(this.state.settings.mhz, minMhzFor(catalogEntry, entry.hash));
     this.saveRevisions.set(entry.hash, save?.revision ?? 0);
+    // Replacements take turns with the version lookup only, so one may have finished since:
+    // the version goes by the entry it has now, here and again once it has started.
+    entry = entryNow(this.state.library, entry);
     this.store.set({
       pending: null,
       sheet: null,
@@ -423,6 +426,11 @@ export class Controller {
     const playedAt = Date.now();
     await this.db.markPlayed(entry.id, entry.hash, playedAt).catch(() => false);
     if (!sw.live()) return;
+    const now = entryNow(this.state.library, entry);
+    if (now.id !== entry.id && this.state.current?.id === entry.id) {
+      this.store.set((s) => (s.current ? { current: { ...s.current, id: now.id, name: now.name } } : {}));
+    }
+    entry = now;
     this.updateSettings({ last: entry.id });
     this.store.set((s) => ({
       library: sortLibrary(s.library.map((e) => (e.id === entry.id && e.hash === entry.hash ? { ...e, playedAt } : e))),

@@ -44,3 +44,13 @@ export function findVersion<E extends { id: string; hash: string }>(library: rea
     ?? library.find((e) => e.hash === entry.hash)
     ?? library.find((e) => e.id === entry.id);
 }
+
+/**
+ * The entry a running version goes by now: itself, or the entry it was kept as after a newer
+ * version replaced it (same package). As it was if it is no longer in the library.
+ */
+export function entryNow<E extends { id: string; hash: string }>(library: readonly E[], entry: E): E {
+  return library.find((e) => e.id === entry.id && e.hash === entry.hash)
+    ?? library.find((e) => e.hash === entry.hash)
+    ?? entry;
+}
