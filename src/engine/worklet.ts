@@ -127,6 +127,10 @@ class Fm1Processor extends Processor {
 
   private receive(m: ToWorklet): void {
     if (m.type === "boot") {
+      // The page has replaced its session already: the old firmware stops now, so a boot that
+      // fails leaves nothing running rather than a firmware the page no longer listens to.
+      this.x = null;
+      this.dropSnapshots();
       const token = ++this.bootToken;
       this.boot(m, token).catch((err: unknown) => {
         if (token !== this.bootToken) return;
@@ -152,9 +156,13 @@ class Fm1Processor extends Processor {
       case "midi": for (const b of m.bytes) x.fm1_midi(b & 0xff); break;
       case "pause": this.paused = true; break;
       case "resume":
-        // A resume also overrides a pause still waiting on a snapshot that was asked for earlier.
+        // A pause still queued belongs to a switch that was overtaken or failed (every switch that
+        // sends resume has settled its own): answer it and drop it, so it cannot pause again.
         this.paused = false;
-        for (const req of this.snapshots) req.pause = false;
+        for (const req of this.snapshots.filter((r) => r.pause)) {
+          if (req.request !== undefined) this.post({ type: "snapshot", seq: this.seq, request: req.request, unavailable: true });
+        }
+        this.snapshots = this.snapshots.filter((r) => !r.pause);
         break;
       case "snapshot":
         if (m.seq !== this.seq) {

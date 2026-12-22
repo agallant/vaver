@@ -84,6 +84,9 @@ export class Controller {
   private switchToken = 0;
   /** Rejects the waits of the switch in progress, when a stop or a newer switch overtakes it. */
   private cancelSwitch: (() => void) | null = null;
+  /** What the engine is running, as last started: restored when a switch away from it fails. */
+  private live: Current | null = null;
+  private savedAts = new Map<string, number>();
   /** Set while an app update is being applied: no firmware starts until the page reloads. */
   private updating = false;
 
@@ -254,9 +257,12 @@ export class Controller {
     } catch (e) {
       // Stopped or replaced by another firmware before it started: nothing went wrong.
       if (e instanceof BootCancelled) return;
-      // This switch (or one it overtook) may have paused the firmware that is still playing;
-      // as the latest switch, it is the one to let that play on.
-      if (sw.live()) this.engine.resume();
+      // This switch (or one it overtook) may have paused the firmware that is still playing, or
+      // shown a firmware that never started; as the latest switch, it puts that right.
+      if (sw.live()) {
+        this.reconcile();
+        this.engine.resume();
+      }
       this.toast(errorText(e), "error");
     }
   }
@@ -305,16 +311,32 @@ export class Controller {
       stats: null,
       savedAt: save?.updatedAt ?? 0,
     });
+    this.savedAts.set(entry.hash, save?.updatedAt ?? 0);
     await this.engine.boot({ hash: entry.hash, name: entry.name, bytes, sectors: save?.sectors ?? [], mhz });
     sw.current();
+    this.live = this.state.current;
     const played = { ...entry, playedAt: Date.now() };
     await this.db.putEntry(played).catch(() => {});
     this.updateSettings({ last: entry.id });
     this.store.set((s) => ({ library: sortLibrary(s.library.map((e) => (e.id === entry.id ? played : e))) }));
   }
 
+  /**
+   * After a switch was cancelled or failed before its firmware replaced the running one, show
+   * what the engine really runs: the firmware from before, or nothing (with the start offer).
+   */
+  private reconcile(): void {
+    const running = this.engine.running;
+    const cur = this.state.current;
+    if ((running?.hash ?? null) === (cur?.hash ?? null)) return;
+    const live = running && this.live?.hash === running.hash ? this.live : null;
+    const pending = live ? null : (cur ? this.state.library.find((e) => e.id === cur.id) ?? null : this.state.pending);
+    this.store.set({ current: live, pending, stats: null, savedAt: live ? this.savedAts.get(live.hash) ?? 0 : 0 });
+  }
+
   /** Stop the firmware, and any switch to another still on its way. */
   private stopEngine(): void {
+    this.live = null;
     this.cancelSwitch?.();
     this.cancelSwitch = null;
     this.switchToken++;
@@ -487,6 +509,7 @@ export class Controller {
       const updatedAt = Date.now();
       try {
         await this.db.putSave({ hash, sectors, revision, updatedAt });
+        this.savedAts.set(hash, updatedAt);
         if (this.state.current?.hash === hash) this.store.set({ savedAt: updatedAt });
         return true;
       } catch (e) {
@@ -532,6 +555,7 @@ export class Controller {
     this.engine.cancelStarting();
     if (!(await this.saveAll(true))) {
       this.updating = false;
+      this.reconcile();
       return;
     }
     const token = this.switchToken;
@@ -540,7 +564,10 @@ export class Controller {
     // silent (the offer stays, to try again).
     setTimeout(() => {
       this.updating = false;
-      if (token === this.switchToken) this.engine.resume();
+      if (token === this.switchToken) {
+        this.reconcile();
+        this.engine.resume();
+      }
     }, UPDATE_RELOAD_MS);
   }
 
