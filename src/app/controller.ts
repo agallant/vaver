@@ -325,6 +325,8 @@ export class Controller {
       // The snapshot handed its sectors to persist(); a write that fails must stop the switch
       // too (persist() has said why), and a retry takes and stores a fresh snapshot.
       if (snapshotted && !(await sw.wait(this.lastPersist))) {
+        // A warning about a firmware still writing does not cover this: the next try warns again.
+        this.unsaved = null;
         throw new Error(`${leaving.name}'s latest changes could not be stored on this device, so it keeps playing.`);
       }
       this.unsaved = null;
