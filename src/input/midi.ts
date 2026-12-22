@@ -51,11 +51,27 @@ export class HeldNotes {
     }
   }
 
-  /** The messages that release everything held, which then counts as released. */
-  release(): number[][] {
+  holdsNote(channel: number, note: number): boolean {
+    return this.notes.has(channel * 128 + note);
+  }
+
+  holdsSustain(channel: number): boolean {
+    return this.sustained.has(channel);
+  }
+
+  /**
+   * The messages that release everything held, which then counts as released. A note or pedal
+   * that one of `others` also holds on the same channel is left on, since a release would end
+   * theirs too (they share the FM-1's channel).
+   */
+  release(others: readonly HeldNotes[] = []): number[][] {
     const out: number[][] = [];
-    for (const n of this.notes) out.push([0x80 | (n >> 7), n & 0x7f, 0]);
-    for (const c of this.sustained) out.push([0xb0 | c, 64, 0]);
+    for (const n of this.notes) {
+      const channel = n >> 7;
+      const note = n & 0x7f;
+      if (!others.some((o) => o.holdsNote(channel, note))) out.push([0x80 | channel, note, 0]);
+    }
+    for (const c of this.sustained) if (!others.some((o) => o.holdsSustain(c))) out.push([0xb0 | c, 64, 0]);
     this.notes.clear();
     this.sustained.clear();
     return out;
@@ -143,10 +159,12 @@ export class MidiIn {
 
   /** Release what an input left on when it disconnects, since its releases can no longer arrive. */
   private releaseGone(access: MIDIAccess): void {
-    for (const [id, notes] of this.held) {
-      if (access.inputs.get(id)?.state === "connected") continue;
-      for (const bytes of notes.release()) this.send(bytes);
+    const gone = [...this.held.keys()].filter((id) => access.inputs.get(id)?.state !== "connected");
+    for (const id of gone) {
+      const notes = this.held.get(id);
       this.held.delete(id);
+      // What a connected input still holds on the same channel stays on.
+      if (notes) for (const bytes of notes.release([...this.held.values()])) this.send(bytes);
     }
   }
 

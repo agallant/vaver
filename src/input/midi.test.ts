@@ -37,6 +37,18 @@ describe("HeldNotes", () => {
     expect(held.release()).toEqual([]);
   });
 
+  it("leaves on what another holder has on the same channel", () => {
+    const mine = new HeldNotes();
+    const theirs = new HeldNotes();
+    mine.track([0x90, 60, 100]);
+    mine.track([0x90, 61, 100]);
+    mine.track([0xb0, 64, 127]);
+    theirs.track([0x90, 60, 100]);
+    theirs.track([0xb0, 64, 127]);
+    theirs.track([0x91, 61, 100]);
+    expect(mine.release([theirs])).toEqual([[0x80, 61, 0]]);
+  });
+
   it("forgets notes a pedal-up, all-notes-off or other message settles", () => {
     const held = new HeldNotes();
     held.track([0xb0, 64, 127]);
@@ -79,6 +91,28 @@ describe("MidiIn", () => {
     midi.play("a", [0xb0, 64, 127]);
     sent.length = 0;
     midi.unplug("a");
+    expect(sent).toEqual([
+      [0x80, 60, 0],
+      [0xb0, 64, 0],
+    ]);
+  });
+
+  it("leaves on what a connected input still holds on the same channel", async () => {
+    const midi = fakeMidi();
+    const sent: number[][] = [];
+    const input = new MidiIn((bytes) => sent.push(bytes));
+    await input.use("all", 1);
+    midi.play("a", [0x90, 60, 100]);
+    midi.play("a", [0x90, 62, 100]);
+    midi.play("a", [0xb0, 64, 127]);
+    midi.play("b", [0x93, 60, 100]);
+    midi.play("b", [0xb5, 64, 127]);
+    sent.length = 0;
+    midi.unplug("a");
+    // Both inputs play on channel 1, so b's note 60 and pedal keep sounding.
+    expect(sent).toEqual([[0x80, 62, 0]]);
+    sent.length = 0;
+    midi.unplug("b");
     expect(sent).toEqual([
       [0x80, 60, 0],
       [0xb0, 64, 0],
