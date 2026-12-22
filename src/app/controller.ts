@@ -75,6 +75,18 @@ const HUB_CACHE = "hub-catalog";
 /** How long a taken update has to reload the page before the paused firmware plays on. */
 const UPDATE_RELOAD_MS = 10000;
 
+/** A replaced version kept as a library entry of its own, to play or export its saved work. */
+function oldVersionEntry(replaced: LibraryEntry): LibraryEntry {
+  const kept: LibraryEntry = {
+    ...replaced,
+    id: `file:${replaced.hash.slice(0, 16)}`,
+    name: `${replaced.name}${replaced.version ? ` ${replaced.version}` : ""} (old version)`,
+    source: "file",
+  };
+  delete kept.catalogId;
+  return kept;
+}
+
 export class Controller {
   readonly store: Store<AppState>;
   readonly engine: Engine;
@@ -510,25 +522,24 @@ export class Controller {
       // Checked after the waits: a play of the old version may have started meanwhile.
       hasWork = this.inUse(replaced.hash) || oldSave === undefined || (oldSave?.sectors.length ?? 0) > 0;
     }
-    let kept: LibraryEntry | undefined;
-    if (replaced && hasWork) {
-      kept = {
-        ...replaced,
-        id: `file:${replaced.hash.slice(0, 16)}`,
-        name: `${replaced.name}${replaced.version ? ` ${replaced.version}` : ""} (old version)`,
-        source: "file",
-      };
-      delete kept.catalogId;
-    }
+    let kept = replaced && hasWork ? oldVersionEntry(replaced) : undefined;
     await this.db.addToLibrary(entry, bytes, kept ? [kept] : []);
-    if (kept) {
-      const k = kept;
-      this.store.set((s) => ({ library: sortLibrary([...s.library.filter((e) => e.id !== k.id), k]) }));
+    // A play of the old version that started while the replacement was being written still
+    // needs an entry to come back to (and to save under): keep it now. The new entry is shown
+    // in the same step, so no play of the old version can start from the library after it.
+    if (replaced && !kept && this.inUse(replaced.hash)) {
+      kept = oldVersionEntry(replaced);
+      await this.db.putEntry(kept);
+    }
+    const k = kept;
+    this.store.set((s) => ({
+      library: sortLibrary([...s.library.filter((e) => e.id !== id && e.id !== k?.id), entry, ...(k ? [k] : [])]),
+    }));
+    if (k) {
       this.toast(`${entry.name} ${entry.version} starts without the work saved in ${replaced!.version || "the old version"}. The old version stays in your library as "${k.name}" to play or export it.`, "info");
-    } else if (replaced && !this.inUse(replaced.hash) && !this.state.library.some((e) => e.hash === replaced.hash && e.id !== id)) {
+    } else if (replaced && !this.inUse(replaced.hash) && !this.state.library.some((e) => e.hash === replaced.hash)) {
       await this.db.removePackage(replaced.hash).catch(() => {});
     }
-    this.store.set((s) => ({ library: sortLibrary([...s.library.filter((e) => e.id !== id), entry]) }));
     return entry;
   }
 
