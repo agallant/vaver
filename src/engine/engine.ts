@@ -36,9 +36,12 @@ export interface EngineEvents {
   /** A boot failed and the firmware the worklet still runs is the running one again. */
   restored(): void;
   stats(stats: EngineStats): void;
-  /** A recording reached its length limit and stopped by itself. */
-  recordingFull(): void;
+  /** A recording has to end by itself: it reached its length limit, or the audio thread died. */
+  recordingEnds(reason: "full" | "failed"): void;
 }
+
+/** How long stopRecording() waits for the audio thread's last chunk. */
+const RECORD_STOP_WAIT_MS = 2000;
 
 type FrameListener = (frame: FrameMessage) => void;
 
@@ -165,6 +168,10 @@ export class Engine {
         await ctx.audioWorklet.addModule(workletUrl);
         const node = new AudioWorkletNode(ctx, "fm1", { numberOfInputs: 0, numberOfOutputs: 1, outputChannelCount: [2] });
         node.port.onmessage = (e: MessageEvent<FromWorklet>) => this.receive(e.data);
+        // The audio thread died: a recording in progress keeps what it already has.
+        node.onprocessorerror = () => {
+          if (this.recording && !this.recordingDone) this.events.recordingEnds("failed");
+        };
         node.connect(ctx.destination);
         this.node = node;
       })().catch((e: unknown) => {
@@ -230,10 +237,6 @@ export class Engine {
     }
   }
 
-  get isRecording(): boolean {
-    return this.recording !== null && this.recordingDone === null;
-  }
-
   /** Start recording the output (it carries on across firmware changes). */
   startRecording(): void {
     if (!this.ctx || !this.node || this.recording) return;
@@ -247,6 +250,8 @@ export class Engine {
     if (!this.recording) return Promise.resolve(null);
     if (!this.recordingDone) {
       this.send({ type: "record", on: false });
+      // The audio thread answers at once; if it never does (it crashed), keep what arrived.
+      setTimeout(() => this.finishRecording(), RECORD_STOP_WAIT_MS);
     }
     return new Promise((resolve) => {
       const previous = this.recordingDone;
@@ -263,14 +268,21 @@ export class Engine {
     if (!last) {
       if (!rec.add(pcm) && !this.fullNotified) {
         this.fullNotified = true;
-        this.events.recordingFull();
+        this.events.recordingEnds("full");
       }
       return;
     }
-    this.recording = null;
+    this.finishRecording();
+  }
+
+  /** End the recording with what has arrived, for whoever waits on stopRecording(). */
+  private finishRecording(): void {
+    const rec = this.recording;
     const done = this.recordingDone;
+    if (!rec || !done) return;
+    this.recording = null;
     this.recordingDone = null;
-    done?.(rec.seconds > 0 ? rec.toWav() : null);
+    done(rec.seconds > 0 ? rec.toWav() : null);
   }
 
   /** Stop the firmware (keeping the audio output). */

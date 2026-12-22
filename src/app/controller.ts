@@ -153,7 +153,7 @@ export class Controller {
       // Also when the switch that started the failed boot has already been overtaken.
       restored: () => this.reconcile(),
       stats: (stats) => this.store.set({ stats }),
-      recordingFull: () => void this.stopRecording(true),
+      recordingEnds: (reason) => void this.stopRecording(reason),
     });
     this.midi = new MidiIn((bytes) => this.engine.midi(bytes));
     addEventListener("online", () => {
@@ -273,7 +273,7 @@ export class Controller {
   }
 
   /** Stop recording and save the WAV file (and offer to share it where the device can). */
-  async stopRecording(full = false): Promise<void> {
+  async stopRecording(reason?: "full" | "failed"): Promise<void> {
     const wav = await this.engine.stopRecording();
     this.store.set({ recordingSince: 0 });
     if (!wav) return;
@@ -281,7 +281,10 @@ export class Controller {
     const stamp = new Date().toISOString().slice(0, 19).replace(/[T:]/g, "-");
     const name = `${fileStem(cur?.name ?? "vaver")}-${stamp}.wav`;
     const file = new File([wav], name, { type: "audio/wav" });
-    const prefix = full ? "The recording reached its 10-minute limit and was saved" : "Recording saved";
+    const prefix =
+      reason === "full" ? "The recording reached its 10-minute limit and was saved"
+      : reason === "failed" ? "The sound engine stopped, so the recording ended there and was saved"
+      : "Recording saved";
     if (navigator.canShare?.({ files: [file] })) {
       this.toast(`${prefix}. Share it to another app, or save it to Files.`, "info", {
         label: "Share",

@@ -32,7 +32,6 @@ export function encodeWav(chunks: Int16Array[], sampleRate: number): Blob {
 export class Recording {
   private chunks: Int16Array[] = [];
   private frames = 0;
-  readonly startedAt = Date.now();
 
   constructor(readonly sampleRate: number) {}
 
