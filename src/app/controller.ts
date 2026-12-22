@@ -13,6 +13,9 @@ import { loadSettings, storeSettings, type Settings } from "./settings";
 import { reconcileShown, startedKey } from "./reconcile";
 import { Store } from "./store";
 
+
+/** How long after a failed save before a switch a second try leaves the firmware anyway. */
+const UNSAVED_RETRY_MS = 30_000;
 export type Sheet = null | "library" | "settings";
 
 export interface Toast {
@@ -87,6 +90,8 @@ export class Controller {
   private cancelSwitch: (() => void) | null = null;
   /** What each firmware was shown as when a switch started it: restored when a switch away fails. */
   private started = new Map<string, Current>();
+  /** A firmware whose work could not be saved before a switch: switching again leaves it anyway. */
+  private unsaved: { session: NonNullable<Engine["running"]>; at: number } | null = null;
   private savedAts = new Map<string, number>();
   /** Set while an app update is being applied: no firmware starts until the page reloads. */
   private updating = false;
@@ -301,7 +306,22 @@ export class Controller {
   private async boot(entry: LibraryEntry, bytes: Uint8Array, sw: Switch): Promise<void> {
     sw.current();
     // Keep the current firmware's work before switching away from it.
-    if (this.engine.running) await sw.wait(this.engine.saveNow(true).catch(() => []));
+    const leaving = this.engine.running;
+    if (leaving) {
+      try {
+        await sw.wait(this.engine.saveNow(true));
+      } catch (e) {
+        if (e instanceof BootCancelled) throw e;
+        // Still writing its memory (or unreadable): switching now loses what it wrote since its
+        // last save, so only a second try, soon after this warning, goes ahead.
+        const again = this.unsaved?.session === leaving && Date.now() - this.unsaved.at < UNSAVED_RETRY_MS;
+        if (!again) {
+          this.unsaved = { session: leaving, at: Date.now() };
+          throw new Error(`${leaving.name}'s latest changes could not be saved: it is still writing to its memory. Switch again to leave it anyway.`, { cause: e });
+        }
+      }
+      this.unsaved = null;
+    }
     await sw.wait(this.saveQueue);
     const save = await sw.wait(this.db.getSave(entry.hash).catch(() => undefined));
     const catalogEntry = entry.catalogId ? this.catalogEntry(entry.catalogId) : undefined;
