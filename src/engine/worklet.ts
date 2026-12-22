@@ -151,7 +151,11 @@ class Fm1Processor extends Processor {
       case "pot": x.fm1_pot(m.value); break;
       case "midi": for (const b of m.bytes) x.fm1_midi(b & 0xff); break;
       case "pause": this.paused = true; break;
-      case "resume": this.paused = false; break;
+      case "resume":
+        // A resume also overrides a pause still waiting on a snapshot that was asked for earlier.
+        this.paused = false;
+        for (const req of this.snapshots) req.pause = false;
+        break;
       case "snapshot":
         if (m.seq !== this.seq) {
           // Asked of a firmware that is no longer running: answer, so the page does not wait.
