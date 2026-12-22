@@ -13,10 +13,10 @@ void app.init();
 const updateSW = registerSW({
   onNeedRefresh() {
     const activate = () => void updateSW(true);
-    // Through applyUpdate either way, so no firmware can start before the reload.
-    if (app.engine.state === "idle" && !app.state.current) void app.applyUpdate(activate);
     // Reload only once the firmware's latest work is stored; if it cannot be, the offer stays.
-    else app.store.set({ updateReady: () => void app.applyUpdate(activate) });
+    // Through applyUpdate either way, so no firmware can start before the reload.
+    app.store.set({ updateReady: () => void app.applyUpdate(activate) });
+    if (app.engine.state === "idle" && !app.state.current) void app.applyUpdate(activate);
   },
   onRegisteredSW(_url, registration) {
     // Look for a new version when the app comes back to the foreground.

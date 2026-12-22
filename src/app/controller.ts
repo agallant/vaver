@@ -339,6 +339,7 @@ export class Controller {
     this.cancelSwitch?.();
     this.cancelSwitch = null;
     this.switchToken++;
+    this.started.clear();
     this.engine.stop();
   }
 
