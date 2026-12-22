@@ -312,11 +312,14 @@ export class Controller {
       savedAt: save?.updatedAt ?? 0,
     });
     this.savedAts.set(entry.hash, save?.updatedAt ?? 0);
-    await this.engine.boot({ hash: entry.hash, name: entry.name, bytes, sectors: save?.sectors ?? [], mhz });
-    sw.current();
+    // A newer switch settles this one at once, even while the worklet is still booting it.
+    const booting = this.engine.boot({ hash: entry.hash, name: entry.name, bytes, sectors: save?.sectors ?? [], mhz });
+    booting.catch(() => {});
+    await sw.wait(booting);
     this.live = this.state.current;
     const played = { ...entry, playedAt: Date.now() };
     await this.db.putEntry(played).catch(() => {});
+    if (!sw.live()) return;
     this.updateSettings({ last: entry.id });
     this.store.set((s) => ({ library: sortLibrary(s.library.map((e) => (e.id === entry.id ? played : e))) }));
   }
