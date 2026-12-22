@@ -10,7 +10,7 @@ import { checkPackage, fileStem } from "../firmware/fwsc";
 import { Db, sha256, type LibraryEntry, type Source } from "../storage/db";
 import { exportSave, parseSave, type Sector } from "../storage/flash";
 import { loadSettings, storeSettings, type Settings } from "./settings";
-import { reconcileShown, startedKey } from "./reconcile";
+import { findVersion, reconcileShown, startedKey } from "./reconcile";
 import { Store } from "./store";
 
 
@@ -108,6 +108,11 @@ export class Controller {
   private playing = new Map<string, number>();
   /** The library entry the latest switch is starting, until it starts or gives up. */
   private starting: string | null = null;
+  /**
+   * Library changes that replace a version, and the step of a play that picks the version it
+   * starts, take turns here: a play sees the library either before a replacement or after it.
+   */
+  private libraryTurn: Promise<unknown> = Promise.resolve();
   private savedAts = new Map<string, number>();
   /** Set while an app update is being applied: no firmware starts until the page reloads. */
   private updating = false;
@@ -273,9 +278,19 @@ export class Controller {
     }
     const sw = this.beginSwitch();
     const unlocking = this.engine.unlock().catch(() => {});
-    this.playing.set(entry.hash, (this.playing.get(entry.hash) ?? 0) + 1);
     this.starting = entry.id;
+    let counted: string | null = null;
     try {
+      // From here until it settles, this play keeps its version's package and entry from being
+      // replaced away (see add()).
+      entry = await sw.wait(this.exclusive(() => {
+        const found = this.findVersion(entry);
+        if (sw.live()) {
+          counted = found.hash;
+          this.playing.set(found.hash, (this.playing.get(found.hash) ?? 0) + 1);
+        }
+        return found;
+      }));
       const bytes = await sw.wait(this.db.getPackage(entry.hash));
       if (!bytes) throw new Error(`${entry.name} is no longer on this device. Download it again from the library.`);
       await sw.wait(unlocking);
@@ -292,10 +307,30 @@ export class Controller {
       this.toast(errorText(e), "error");
     } finally {
       if (sw.live()) this.starting = null;
-      const n = (this.playing.get(entry.hash) ?? 1) - 1;
-      if (n > 0) this.playing.set(entry.hash, n);
-      else this.playing.delete(entry.hash);
+      if (counted) {
+        const n = (this.playing.get(counted) ?? 1) - 1;
+        if (n > 0) this.playing.set(counted, n);
+        else this.playing.delete(counted);
+      }
     }
+  }
+
+  /** Run `fn` in its turn with the library changes that replace a version. */
+  private exclusive<T>(fn: () => T | Promise<T>): Promise<T> {
+    const run = this.libraryTurn.then(fn);
+    this.libraryTurn = run.catch(() => {});
+    return run;
+  }
+
+  /**
+   * The library entry to play for `entry`, which a replacement may have changed since it was
+   * shown: the same version (kept under an entry of its own if it was replaced), or the newer
+   * version that took its place.
+   */
+  private findVersion(entry: LibraryEntry): LibraryEntry {
+    const found = findVersion(this.state.library, entry);
+    if (!found) throw new Error(`${entry.name} is no longer in your library.`);
+    return found;
   }
 
   /**
@@ -415,12 +450,17 @@ export class Controller {
    * Give up the switch in progress before its firmware is shown, and go on with the firmware
    * from before (which the switch may have paused to save it).
    */
-  private cancelStart(): void {
+  private cancelStart(removed: LibraryEntry): void {
     this.cancelSwitch?.();
     this.cancelSwitch = null;
     this.switchToken++;
     this.starting = null;
     this.engine.cancelStarting();
+    // Too late to give up: it already runs (its play was only noting that).
+    if (this.engine.running?.hash === removed.hash && this.state.current?.id === removed.id) {
+      this.stopEngine();
+      return;
+    }
     this.reconcile();
     this.engine.resume();
   }
@@ -518,6 +558,15 @@ export class Controller {
     const check = checkPackage(bytes);
     if (!check.ok) throw new Error(check.reason);
     const hash = await sha256(bytes);
+    return this.exclusive(() => this.replace(bytes, hash, meta));
+  }
+
+  /** add(), in its turn: no play picks a version meanwhile, so what is in use stays so. */
+  private async replace(
+    bytes: Uint8Array,
+    hash: string,
+    meta: { source: Source; name: string; version: string; author: string; catalogId?: string; url?: string },
+  ): Promise<LibraryEntry> {
     const id = meta.catalogId ? `catalog:${meta.catalogId}` : `${meta.source}:${hash.slice(0, 16)}`;
     const previous = this.state.library.find((e) => e.id === id);
     const entry: LibraryEntry = {
@@ -551,23 +600,25 @@ export class Controller {
       // and one of another firmware may have started and then failed back to it.
       hasWork = usedBefore || this.inUse(replaced.hash) || oldSave === undefined || (oldSave?.sectors.length ?? 0) > 0;
     }
-    let kept = replaced && hasWork ? oldVersionEntry(replaced) : undefined;
-    await this.db.addToLibrary(entry, bytes, kept ? [kept] : []);
-    // A play of the old version that started while the replacement was being written still
-    // needs an entry to come back to (and to save under): keep it now. The new entry is shown
-    // in the same step, so no play of the old version can start from the library after it.
-    if (replaced && !kept && this.inUse(replaced.hash)) {
-      kept = oldVersionEntry(replaced);
-      await this.db.putEntry(kept);
-    }
-    const k = kept;
+    // Plays wait for their turn until this is done, so the old version is in use now only if it
+    // was before: kept in the same transaction as its replacement, or not at all.
+    const k = replaced && hasWork ? oldVersionEntry(replaced) : undefined;
+    await this.db.addToLibrary(entry, bytes, k ? [k] : []);
+    // The old version, if it plays on, does so as its kept entry: that is what restarting it,
+    // or reopening Vaver, picks.
+    const rebind = k && this.state.current?.id === id && this.state.current.hash === k.hash;
     this.store.set((s) => ({
       library: sortLibrary([...s.library.filter((e) => e.id !== id && e.id !== k?.id), entry, ...(k ? [k] : [])]),
       // A firmware waiting for a tap to start is offered as its new version.
       pending: s.pending?.id === id ? entry : s.pending,
+      ...(rebind && s.current ? { current: { ...s.current, id: k.id, name: k.name } } : {}),
     }));
+    if (rebind && this.state.current) {
+      this.started.set(startedKey(k.hash, this.state.current.mhz), this.state.current);
+      if (this.state.settings.last === id) this.updateSettings({ last: k.id });
+    }
     if (k) {
-      this.toast(`${entry.name} ${entry.version} starts without the work saved in ${replaced!.version || "the old version"}. The old version stays in your library as "${k.name}" to play or export it.`, "info");
+      this.toast(`${entry.name} ${entry.version} starts without the work saved in ${replaced?.version || "the old version"}. The old version stays in your library as "${k.name}" to play or export it.`, "info");
     } else if (replaced && !this.inUse(replaced.hash) && !this.state.library.some((e) => e.hash === replaced.hash)) {
       await this.db.removePackage(replaced.hash).catch(() => {});
     }
@@ -575,12 +626,10 @@ export class Controller {
   }
 
   async remove(entry: LibraryEntry): Promise<void> {
-    // A start of this entry that has not yet reached the worklet is given up, and the firmware
-    // from before goes on. Once it has, the worklet replaces that firmware (whose work was saved
-    // before the switch) whatever happens here, so the removed firmware is stopped instead.
-    const shown = this.state.current?.id === entry.id;
-    if (this.starting === entry.id && (!shown || this.engine.cancellable)) this.cancelStart();
-    else if (shown) this.stopEngine();
+    // A start of this entry still in progress is given up, and the firmware from before goes
+    // on; once it is the firmware running, it is stopped.
+    if (this.starting === entry.id) this.cancelStart(entry);
+    else if (this.state.current?.id === entry.id) this.stopEngine();
     await this.db.removeFromLibrary(entry.id);
     this.store.set((s) => ({
       library: s.library.filter((e) => e.id !== entry.id),
@@ -645,6 +694,7 @@ export class Controller {
     this.cancelSwitch?.();
     this.cancelSwitch = null;
     this.switchToken++;
+    this.starting = null;
     this.engine.cancelStarting();
     if (!(await this.saveAll(true))) {
       this.updating = false;

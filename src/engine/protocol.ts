@@ -49,7 +49,9 @@ export type ToWorklet =
   | { type: "pause" }
   | { type: "resume" }
   | { type: "snapshot"; seq: number; request: number; pause?: boolean }
-  | { type: "stop" };
+  | { type: "stop" }
+  /** Give up the boot of this seq if it has not finished yet, keeping the firmware running. */
+  | { type: "cancel"; seq: number };
 
 export interface JitStats {
   regions: number;

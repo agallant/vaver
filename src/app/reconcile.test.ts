@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { LibraryEntry } from "../storage/db";
 import type { Current } from "./controller";
-import { reconcileShown, startedKey } from "./reconcile";
+import { findVersion, reconcileShown, startedKey } from "./reconcile";
 
 const cur = (id: string): Current => ({ id, name: id, version: "", hash: `h-${id}`, mhz: 120 });
 const entry = (id: string) => ({ id, name: id, hash: `h-${id}` }) as unknown as LibraryEntry;
@@ -33,5 +33,22 @@ describe("reconcileShown", () => {
   it("offers to start the firmware shown when nothing runs", () => {
     expect(reconcileShown(null, { current: cur("A"), pending: null }, startedOf(cur("A")), library, new Map()))
       .toEqual({ current: null, pending: entry("A"), savedAt: 0 });
+  });
+});
+
+describe("findVersion", () => {
+  const v = (id: string, hash: string) => ({ id, hash });
+  it("plays the version shown while it is still there", () => {
+    expect(findVersion([v("catalog:x", "old")], v("catalog:x", "old"))).toEqual(v("catalog:x", "old"));
+  });
+  it("plays a replaced version as the entry it was kept as", () => {
+    const lib = [v("catalog:x", "new"), v("file:old", "old")];
+    expect(findVersion(lib, v("catalog:x", "old"))).toEqual(v("file:old", "old"));
+  });
+  it("plays the newer version that replaced one not kept", () => {
+    expect(findVersion([v("catalog:x", "new")], v("catalog:x", "old"))).toEqual(v("catalog:x", "new"));
+  });
+  it("finds nothing for a removed entry", () => {
+    expect(findVersion([v("catalog:y", "y")], v("catalog:x", "old"))).toBeUndefined();
   });
 });

@@ -33,3 +33,14 @@ export function reconcileShown(
   const pending = cur ? library.find((e) => e.id === cur.id) ?? null : shown.pending;
   return { current: null, pending, savedAt: 0 };
 }
+
+/**
+ * The library entry to play for `entry`, which a replacement may have changed since it was
+ * shown: the same version (kept under an entry of its own if it was replaced), or else the newer
+ * version that took its place. Undefined if it is gone.
+ */
+export function findVersion<E extends { id: string; hash: string }>(library: readonly E[], entry: E): E | undefined {
+  return library.find((e) => e.id === entry.id && e.hash === entry.hash)
+    ?? library.find((e) => e.hash === entry.hash)
+    ?? library.find((e) => e.id === entry.id);
+}

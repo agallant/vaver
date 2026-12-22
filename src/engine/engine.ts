@@ -91,6 +91,8 @@ export class Engine {
   private generation = 0;
   /** Ends the wait of a boot still loading the core or unlocking sound, when it is overtaken. */
   private cancelStart: (() => void) | null = null;
+  /** A boot given up after it was sent: if the worklet finished it anyway, it is stopped. */
+  private cancelledSeq: number | null = null;
   private statWindow = { started: 0, busy: 0, emulated: 0, starved: 0 };
   private _state: EngineState = "idle";
   pot = POT_REST;
@@ -112,10 +114,6 @@ export class Engine {
     return this.confirmed;
   }
 
-  /** Whether the boot in progress can still be given up with the running firmware kept. */
-  get cancellable(): boolean {
-    return this.cancelStart !== null;
-  }
 
   /** Whether sound has been unlocked by a user gesture. */
   get unlocked(): boolean {
@@ -232,9 +230,21 @@ export class Engine {
    * that already has has to be stopped instead.
    */
   cancelStarting(): void {
-    if (!this.cancelStart) return;
+    if (this.cancelStart) {
+      this.generation++;
+      this.cancelBoots();
+      this.setState(this.session ? "running" : "idle");
+      return;
+    }
+    // Sent, not yet booted: the worklet drops it unless it has just finished it.
+    const sent = this.session;
+    if (!sent || sent === this.confirmed || !this.sent.has(sent.seq)) return;
+    this.send({ type: "cancel", seq: sent.seq });
+    this.sent.delete(sent.seq);
+    this.cancelledSeq = sent.seq;
     this.generation++;
     this.cancelBoots();
+    this.session = this.confirmed;
     this.setState(this.session ? "running" : "idle");
   }
   stop(): void {
@@ -244,6 +254,7 @@ export class Engine {
     this.send({ type: "stop" });
     this.session = null;
     this.confirmed = null;
+    this.cancelledSeq = null;
     this.sent.clear();
     for (const resolve of this.requests.values()) resolve({ flash: null, error: "The firmware stopped." });
     this.requests.clear();
@@ -365,6 +376,15 @@ export class Engine {
         }
         this.bootWaiters.get(m.seq)?.resolve();
         this.bootWaiters.delete(m.seq);
+        // Given up, but the worklet had already finished it, replacing the firmware from before.
+        // Unless a newer boot replaces it in turn, stop it: nothing here wants it to run.
+        if (m.seq === this.cancelledSeq) {
+          this.cancelledSeq = null;
+          if (this.state !== "starting" && this.state !== "booting") {
+            this.stop();
+            this.events.restored();
+          }
+        }
         return;
       }
       case "snapshot": {

@@ -99,6 +99,8 @@ class Fm1Processor extends Processor {
   private x: CoreExports | null = null;
   private seq = 0;
   private bootToken = 0;
+  /** The seq of the boot in progress, if any. */
+  private bootingSeq: number | null = null;
   private paused = false;
   private mhz = 100;
   private budget = 0;
@@ -130,6 +132,7 @@ class Fm1Processor extends Processor {
       // The running firmware (if any) keeps running until the new one has booted: a boot that
       // fails leaves it in place, and the page goes back to it.
       const token = ++this.bootToken;
+      this.bootingSeq = m.seq;
       this.boot(m, token).catch((err: unknown) => {
         if (token !== this.bootToken) return;
         // The page shows the firmware still running again: send its whole display.
@@ -138,8 +141,19 @@ class Fm1Processor extends Processor {
       });
       return;
     }
+    if (m.type === "cancel") {
+      // A boot finishes in one step once its module is instantiated, so one still in progress
+      // has not touched the running firmware: dropping it keeps that firmware as it is. One that
+      // has finished has already said so ("booted"), and the page deals with that.
+      if (this.bootingSeq === m.seq) {
+        ++this.bootToken;
+        this.bootingSeq = null;
+      }
+      return;
+    }
     if (m.type === "stop") {
       ++this.bootToken;
+      this.bootingSeq = null;
       this.x = null;
       this.dropSnapshots();
       return;
@@ -186,6 +200,7 @@ class Fm1Processor extends Processor {
     const imports = { env: jitImports(() => instance as CoreExports, jit) };
     instance = (await WebAssembly.instantiate(this.module, imports)).exports as unknown as CoreExports;
     if (token !== this.bootToken) return;
+    this.bootingSeq = null;
     const x = instance;
     x.fm1_jit(m.jit ? 1 : 0, 16);
     x.fm1_ahead?.(AHEAD_FRAMES);
