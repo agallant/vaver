@@ -639,6 +639,8 @@ kbd {
   font-size: 0.8rem;
 }
 .build code { font-size: 0.85rem; }
+.midi-light { display: inline-block; width: 8px; height: 8px; margin-left: 0.4rem; border-radius: 50%; background: #3a3e46; vertical-align: middle; }
+.midi-light.on { background: var(--ok); box-shadow: 0 0 6px var(--ok); }
 
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; }
