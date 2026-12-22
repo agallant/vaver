@@ -54,3 +54,18 @@ export function entryNow<E extends { id: string; hash: string }>(library: readon
     ?? library.find((e) => e.hash === entry.hash)
     ?? entry;
 }
+
+/** A start in progress: the entry it was asked for, and its package once the version is picked. */
+export interface Start {
+  id: string;
+  hash: string | null;
+}
+
+/**
+ * The start in progress after the entry `replacedId` gets a newer version and its old one is
+ * `kept` as an entry of its own: a start of that old version goes on as the kept entry.
+ */
+export function keptStart(start: Start | null, replacedId: string, kept: { id: string; hash: string } | undefined): Start | null {
+  if (!start || !kept || start.id !== replacedId || start.hash !== kept.hash) return start;
+  return { id: kept.id, hash: kept.hash };
+}

@@ -10,7 +10,7 @@ import { checkPackage, fileStem } from "../firmware/fwsc";
 import { Db, sha256, type LibraryEntry, type Source } from "../storage/db";
 import { exportSave, parseSave, type Sector } from "../storage/flash";
 import { loadSettings, storeSettings, type Settings } from "./settings";
-import { entryNow, findVersion, reconcileShown, startedKey } from "./reconcile";
+import { entryNow, findVersion, keptStart, reconcileShown, startedKey, type Start } from "./reconcile";
 import { Store } from "./store";
 
 
@@ -106,8 +106,11 @@ export class Controller {
   private unsaved: { session: NonNullable<Engine["running"]>; at: number } | null = null;
   /** Packages that a play() has read or is about to read, by hash: not to be removed meanwhile. */
   private playing = new Map<string, number>();
-  /** The library entry the latest switch is starting, until it starts or gives up. */
-  private starting: string | null = null;
+  /**
+   * The library entry the latest switch is starting, until it starts or gives up, with the
+   * package it starts once the version is picked.
+   */
+  private starting: Start | null = null;
   /**
    * Library changes that replace a version, and the step of a play that picks the version it
    * starts, take turns here: a play sees the library either before a replacement or after it.
@@ -278,7 +281,7 @@ export class Controller {
     }
     const sw = this.beginSwitch();
     const unlocking = this.engine.unlock().catch(() => {});
-    this.starting = entry.id;
+    this.starting = { id: entry.id, hash: null };
     let counted: string | null = null;
     try {
       // From here until it settles, this play keeps its version's package and entry from being
@@ -287,7 +290,7 @@ export class Controller {
         const found = this.findVersion(entry);
         if (sw.live()) {
           // The start in progress is of the entry found (a kept old version has an id of its own).
-          this.starting = found.id;
+          this.starting = { id: found.id, hash: found.hash };
           counted = found.hash;
           this.playing.set(found.hash, (this.playing.get(found.hash) ?? 0) + 1);
         }
@@ -617,6 +620,8 @@ export class Controller {
     // The old version, if it plays on, does so as its kept entry: that is what restarting it,
     // or reopening Vaver, picks.
     const rebind = k && this.state.current?.id === id && this.state.current.hash === k.hash;
+    // So does a start of it still in progress, so that removing the kept entry gives it up.
+    this.starting = keptStart(this.starting, id, k);
     this.store.set((s) => ({
       library: sortLibrary([...s.library.filter((e) => e.id !== id && e.id !== k?.id), entry, ...(k ? [k] : [])]),
       // A firmware waiting for a tap to start is offered as its new version.
@@ -638,7 +643,7 @@ export class Controller {
   async remove(entry: LibraryEntry): Promise<void> {
     // A start of this entry still in progress is given up, and the firmware from before goes
     // on; once it is the firmware running, it is stopped.
-    if (this.starting === entry.id) this.cancelStart(entry);
+    if (this.starting?.id === entry.id) this.cancelStart(entry);
     else if (this.state.current?.id === entry.id) this.stopEngine();
     await this.db.removeFromLibrary(entry.id);
     this.store.set((s) => ({

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { LibraryEntry } from "../storage/db";
 import type { Current } from "./controller";
-import { entryNow, findVersion, reconcileShown, startedKey } from "./reconcile";
+import { entryNow, findVersion, keptStart, reconcileShown, startedKey } from "./reconcile";
 
 const cur = (id: string): Current => ({ id, name: id, version: "", hash: `h-${id}`, mhz: 120 });
 const entry = (id: string) => ({ id, name: id, hash: `h-${id}` }) as unknown as LibraryEntry;
@@ -64,5 +64,21 @@ describe("entryNow", () => {
   });
   it("leaves an entry no longer in the library as it was", () => {
     expect(entryNow([v("catalog:x", "new")], v("catalog:x", "old"))).toEqual(v("catalog:x", "old"));
+  });
+});
+
+describe("keptStart", () => {
+  const kept = { id: "file:old", hash: "old" };
+  it("moves a start of the old version to its kept entry", () => {
+    expect(keptStart({ id: "catalog:x", hash: "old" }, "catalog:x", kept)).toEqual({ id: "file:old", hash: "old" });
+  });
+  it("leaves a start of the new version, of another entry, or not yet picked", () => {
+    const starts = [{ id: "catalog:x", hash: "new" }, { id: "catalog:y", hash: "old" }, { id: "catalog:x", hash: null }];
+    for (const s of starts) expect(keptStart(s, "catalog:x", kept)).toBe(s);
+  });
+  it("leaves things as they are when nothing is kept or nothing is starting", () => {
+    const s = { id: "catalog:x", hash: "old" };
+    expect(keptStart(s, "catalog:x", undefined)).toBe(s);
+    expect(keptStart(null, "catalog:x", kept)).toBeNull();
   });
 });
