@@ -563,6 +563,8 @@ export class Controller {
     const k = kept;
     this.store.set((s) => ({
       library: sortLibrary([...s.library.filter((e) => e.id !== id && e.id !== k?.id), entry, ...(k ? [k] : [])]),
+      // A firmware waiting for a tap to start is offered as its new version.
+      pending: s.pending?.id === id ? entry : s.pending,
     }));
     if (k) {
       this.toast(`${entry.name} ${entry.version} starts without the work saved in ${replaced!.version || "the old version"}. The old version stays in your library as "${k.name}" to play or export it.`, "info");
