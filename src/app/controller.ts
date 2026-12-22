@@ -92,6 +92,8 @@ export class Controller {
   private started = new Map<string, Current>();
   /** A firmware whose work could not be saved before a switch: switching again leaves it anyway. */
   private unsaved: { session: NonNullable<Engine["running"]>; at: number } | null = null;
+  /** Packages that a play() has read or is about to read, by hash: not to be removed meanwhile. */
+  private playing = new Map<string, number>();
   private savedAts = new Map<string, number>();
   /** Set while an app update is being applied: no firmware starts until the page reloads. */
   private updating = false;
@@ -257,6 +259,7 @@ export class Controller {
     }
     const sw = this.beginSwitch();
     const unlocking = this.engine.unlock().catch(() => {});
+    this.playing.set(entry.hash, (this.playing.get(entry.hash) ?? 0) + 1);
     try {
       const bytes = await sw.wait(this.db.getPackage(entry.hash));
       if (!bytes) throw new Error(`${entry.name} is no longer on this device. Download it again from the library.`);
@@ -272,7 +275,16 @@ export class Controller {
         this.engine.resume();
       }
       this.toast(errorText(e), "error");
+    } finally {
+      const n = (this.playing.get(entry.hash) ?? 1) - 1;
+      if (n > 0) this.playing.set(entry.hash, n);
+      else this.playing.delete(entry.hash);
     }
+  }
+
+  /** Whether a firmware runs, is shown, or is being started: its package must stay. */
+  private inUse(hash: string): boolean {
+    return this.engine.running?.hash === hash || this.state.current?.hash === hash || this.playing.has(hash);
   }
 
   /**
@@ -492,11 +504,11 @@ export class Controller {
       // An old version that is playing may still save work (it can go on playing after the
       // download), so it is kept. Otherwise keep it if it has saved work, or if that cannot be
       // read, rather than risk losing the work.
-      const playing = this.engine.running?.hash === replaced.hash;
-      if (playing) await this.saveAll();
+      if (this.engine.running?.hash === replaced.hash) await this.saveAll();
       await this.saveQueue;
       const oldSave = await this.db.getSave(replaced.hash).then((v) => v ?? null, () => undefined);
-      hasWork = playing || oldSave === undefined || (oldSave?.sectors.length ?? 0) > 0;
+      // Checked after the waits: a play of the old version may have started meanwhile.
+      hasWork = this.inUse(replaced.hash) || oldSave === undefined || (oldSave?.sectors.length ?? 0) > 0;
     }
     let kept: LibraryEntry | undefined;
     if (replaced && hasWork) {
@@ -513,7 +525,7 @@ export class Controller {
       const k = kept;
       this.store.set((s) => ({ library: sortLibrary([...s.library.filter((e) => e.id !== k.id), k]) }));
       this.toast(`${entry.name} ${entry.version} starts without the work saved in ${replaced!.version || "the old version"}. The old version stays in your library as "${k.name}" to play or export it.`, "info");
-    } else if (replaced && !this.state.library.some((e) => e.hash === replaced.hash && e.id !== id)) {
+    } else if (replaced && !this.inUse(replaced.hash) && !this.state.library.some((e) => e.hash === replaced.hash && e.id !== id)) {
       await this.db.removePackage(replaced.hash).catch(() => {});
     }
     this.store.set((s) => ({ library: sortLibrary([...s.library.filter((e) => e.id !== id), entry]) }));
@@ -544,6 +556,9 @@ export class Controller {
         if (this.state.current?.hash === hash) this.store.set({ savedAt: updatedAt });
         return true;
       } catch (e) {
+        // A warning that let the next switch leave a firmware still writing does not cover a
+        // write that failed since, whichever switch (if any) was waiting for it.
+        this.unsaved = null;
         this.toast(`Your changes were not saved on this device (${errorText(e)}). Export a backup to keep them.`, "error");
         return false;
       }
