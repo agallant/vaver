@@ -127,10 +127,8 @@ class Fm1Processor extends Processor {
 
   private receive(m: ToWorklet): void {
     if (m.type === "boot") {
-      // The page has replaced its session already: the old firmware stops now, so a boot that
-      // fails leaves nothing running rather than a firmware the page no longer listens to.
-      this.x = null;
-      this.dropSnapshots();
+      // The running firmware (if any) keeps running until the new one has booted: a boot that
+      // fails leaves it in place, and the page goes back to it.
       const token = ++this.bootToken;
       this.boot(m, token).catch((err: unknown) => {
         if (token !== this.bootToken) return;

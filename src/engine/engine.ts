@@ -164,6 +164,9 @@ export class Engine {
     const generation = ++this.generation;
     this.cancelBoots();
     this.setState("starting");
+    // The session this boot replaced, once it has: the worklet keeps running it until the new
+    // firmware has booted, so a failed boot goes back to it.
+    let previous: Session | null | undefined;
     try {
       this.preload();
       const overtaken = new Promise<never>((_, reject) => {
@@ -175,6 +178,7 @@ export class Engine {
       this.cancelStart = null;
       this.releaseAll();
       const seq = ++this.seq;
+      previous = this.session;
       this.session = { seq, hash: req.hash, name: req.name, base: null };
       this.statWindow = { started: performance.now(), busy: 0, emulated: 0, starved: 0 };
       this.setState("booting");
@@ -193,7 +197,10 @@ export class Engine {
       // Stopped or overtaken: whatever failed belongs to a boot nobody waits for any more.
       if (error instanceof BootCancelled || generation !== this.generation) throw new BootCancelled();
       const message = error instanceof Error ? error.message : String(error);
-      this.setState("error", message);
+      if (previous !== undefined) this.session = previous;
+      // With a firmware still running, the failure is the caller's to report; it goes on running.
+      if (this.session) this.setState("running");
+      else this.setState("error", message);
       throw error instanceof Error ? error : new Error(message);
     }
   }
