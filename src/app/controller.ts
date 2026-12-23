@@ -1043,7 +1043,7 @@ export class Controller {
     try {
       await this.banksTurn(async () => {
         const banks = await this.db.updateValue<BankRecord[]>(BANKS, (stored = []) => stored.filter((b) => b.id !== id));
-        this.store.set({ banks, bankId: this.state.bankId === id ? null : this.state.bankId });
+        this.store.set({ banks }); // The firmware still holds its voices, so bankId stays.
       });
     } catch (e) {
       this.toast(errorText(e), "error");
