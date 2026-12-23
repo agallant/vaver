@@ -154,6 +154,8 @@ export class Controller {
   private bankRequest: { hash: string; id: string } | null = null;
   /** The bank in each firmware's patch memory as it runs now, saved with its data (persist). */
   private saveBanks = new Map<string, string | null>();
+  /** The start that last set a firmware's entry in saveBanks, so a cancelled one undoes only its own. */
+  private saveBankOwners = new Map<string, object>();
   /** The latest change to the bank library: the next waits for it. */
   private bankChanges: Promise<unknown> = Promise.resolve();
   /** Set while an app update is being applied: no firmware starts until the page reloads. */
@@ -568,16 +570,34 @@ export class Controller {
     const request = this.bankRequest?.hash === entry.hash ? this.bankRequest : null;
     if (request) this.bankRequest = null;
     const bank = request ? this.state.banks.find((b) => b.id === request.id) : undefined;
-    // Kept from its saved data, for the saves it makes from its first one on.
+    // Kept from its saved data, for the saves it makes from its first one on. A start that is
+    // cancelled leaves the session it would have replaced (perhaps of this same firmware) running,
+    // so that one's bank is put back.
+    const hadBank = this.saveBanks.has(entry.hash);
+    const previousBank = this.saveBanks.get(entry.hash);
+    const owner = {};
+    this.saveBankOwners.set(entry.hash, owner);
     this.saveBanks.set(entry.hash, loadedId);
     const booting = this.engine.boot({
       hash: entry.hash, name: entry.name, bytes, sectors: save?.sectors ?? [], mhz, syx: bank ? bulkDump(bank.data) : null,
     });
     booting.catch(() => {});
-    const syx = await sw.wait(booting);
+    let syx: SyxResult;
+    try {
+      syx = await sw.wait(booting);
+    } catch (e) {
+      // Unless a newer start of this firmware has set its own since.
+      if (this.saveBankOwners.get(entry.hash) === owner) {
+        this.saveBankOwners.delete(entry.hash);
+        if (hadBank) this.saveBanks.set(entry.hash, previousBank ?? null);
+        else this.saveBanks.delete(entry.hash);
+      }
+      throw e;
+    }
     // Shown only once this firmware runs: a switch that falls back keeps the one from before.
     this.store.set({ bankId: loadedId });
     if (bank) await this.bankLoaded(entry, bank, syx);
+    else if (request) this.toast(`The bank was removed from the library, so ${entry.name} started without it.`);
     if (this.state.settings.midiInput) void this.connectMidi(false);
     // Only on the entry as it still is: one removed or replaced by a newer version meanwhile is
     // left as it is (a replacement keeps this version as an entry of its own).
