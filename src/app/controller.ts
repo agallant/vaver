@@ -63,6 +63,13 @@ export interface AppState {
   hold: boolean;
   /** When the current recording started, or 0. */
   recordingSince: number;
+  /** The recording is being stopped and its file made. */
+  recordingStopping: boolean;
+  /**
+   * A finished recording not yet shared, on a device that shares files instead of downloading
+   * them. It stays until shared, so a toast that replaces the offer does not lose it.
+   */
+  unsharedRecording: File | null;
 }
 
 interface Switch {
@@ -95,6 +102,7 @@ export class Controller {
   readonly engine: Engine;
   readonly db = new Db();
   readonly midi: MidiIn;
+  private stopping: Promise<void> | null = null;
   private toastId = 0;
   private saveRevisions = new Map<string, number>();
   private saveQueue: Promise<boolean> = Promise.resolve(true);
@@ -146,6 +154,8 @@ export class Controller {
       savedAt: 0,
       hold: false,
       recordingSince: 0,
+      recordingStopping: false,
+      unsharedRecording: null,
     });
     this.engine = new Engine({
       state: (engine, detail) => this.store.set({ engine, engineDetail: detail ?? "" }),
@@ -272,28 +282,60 @@ export class Controller {
     this.store.set({ recordingSince: Date.now() });
   }
 
-  /** Stop recording and save the WAV file (and offer to share it where the device can). */
-  async stopRecording(reason?: "full" | "failed"): Promise<void> {
+  /**
+   * Stop recording and keep the WAV file: downloaded, or, on a device that shares files, held
+   * for the Share button until shared. Repeated calls share the one stop in progress.
+   */
+  stopRecording(reason?: "full" | "failed"): Promise<void> {
+    this.stopping ??= this.finishRecording(reason).finally(() => {
+      this.stopping = null;
+      this.store.set({ recordingSince: 0, recordingStopping: false });
+    });
+    return this.stopping;
+  }
+
+  private async finishRecording(reason?: "full" | "failed"): Promise<void> {
+    this.store.set({ recordingStopping: true });
     const wav = await this.engine.stopRecording();
-    this.store.set({ recordingSince: 0 });
-    if (!wav) return;
-    const cur = this.state.current;
+    if (!wav) {
+      if (reason === "failed") this.toast("The sound engine stopped before anything was recorded.", "error");
+      return;
+    }
     const stamp = new Date().toISOString().slice(0, 19).replace(/[T:]/g, "-");
-    const name = `${fileStem(cur?.name ?? "vaver")}-${stamp}.wav`;
+    const name = `${fileStem(this.state.current?.name ?? "vaver")}-${stamp}.wav`;
     const file = new File([wav], name, { type: "audio/wav" });
-    const prefix =
-      reason === "full" ? "The recording reached its 10-minute limit and was saved"
-      : reason === "failed" ? "The sound engine stopped, so the recording ended there and was saved"
-      : "Recording saved";
+    const why =
+      reason === "full" ? "The recording reached its 10-minute limit. "
+      : reason === "failed" ? "The sound engine stopped, so the recording ended there. "
+      : "";
     if (navigator.canShare?.({ files: [file] })) {
-      this.toast(`${prefix}. Share it to another app, or save it to Files.`, "info", {
+      this.store.set({ unsharedRecording: file });
+      this.toast(`${why}Your recording is ready: share it to another app, or save it to Files.`, "info", {
         label: "Share",
-        run: () => void navigator.share({ files: [file], title: name }).catch(() => downloadFile(file, name)),
+        run: () => void this.shareRecording(),
       });
     } else {
       downloadFile(file, name);
-      this.toast(`${prefix} as ${name}.`);
+      this.toast(`${why}Recording saved as ${name}.`);
     }
+  }
+
+  /** Share the finished recording (from a gesture). It is kept if the share sheet is dismissed. */
+  async shareRecording(): Promise<void> {
+    const file = this.state.unsharedRecording;
+    if (!file) return;
+    try {
+      await navigator.share({ files: [file], title: file.name });
+    } catch (e) {
+      if (e instanceof DOMException && e.name === "AbortError") return;
+      downloadFile(file, file.name);
+    }
+    if (this.state.unsharedRecording === file) this.store.set({ unsharedRecording: null });
+  }
+
+  /** Let go of a finished recording that was not shared. */
+  discardRecording(): void {
+    this.store.set({ unsharedRecording: null });
   }
 
   setHold(hold: boolean): void {

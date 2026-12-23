@@ -180,6 +180,9 @@ button { font: inherit; color: inherit; }
   font-variant-numeric: tabular-nums;
 }
 .chip.recording .icon { color: #ff6b6b; }
+.chip.recording:disabled { opacity: 0.6; cursor: progress; }
+.chip-pair { flex: none; display: inline-flex; align-items: center; }
+.chip-pair .chip { display: inline-flex; align-items: center; gap: 0.35rem; color: var(--text); }
 .offline { color: var(--warn); display: grid; place-items: center; width: 32px; }
 
 .stage {
@@ -652,4 +655,10 @@ kbd {
 
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; }
+}
+
+/* Narrow phones: the share chip keeps only its icon, so the firmware name still shows. */
+@media (max-width: 420px) {
+  .chip-pair .chip { padding: 0.3rem 0.7rem; }
+  .chip-pair .chip span { display: none; }
 }

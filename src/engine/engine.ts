@@ -102,7 +102,9 @@ export class Engine {
   private statWindow = { started: 0, busy: 0, emulated: 0, starved: 0 };
   private _state: EngineState = "idle";
   private recording: Recording | null = null;
+  private recordingId = 0;
   private recordingDone: ((wav: Blob | null) => void) | null = null;
+  private recordingWait: ReturnType<typeof setTimeout> | null = null;
   private fullNotified = false;
   pot = POT_REST;
 
@@ -168,9 +170,15 @@ export class Engine {
         await ctx.audioWorklet.addModule(workletUrl);
         const node = new AudioWorkletNode(ctx, "fm1", { numberOfInputs: 0, numberOfOutputs: 1, outputChannelCount: [2] });
         node.port.onmessage = (e: MessageEvent<FromWorklet>) => this.receive(e.data);
-        // The audio thread died: a recording in progress keeps what it already has.
+        // The audio thread died: a recording in progress keeps what it already has, and the next
+        // start builds a new node on the same context.
         node.onprocessorerror = () => {
           if (this.recording && !this.recordingDone) this.events.recordingEnds("failed");
+          if (this.node !== node) return;
+          this.node = null;
+          this.nodeSetup = null;
+          node.disconnect();
+          this.audioThreadDied();
         };
         node.connect(ctx.destination);
         this.node = node;
@@ -242,16 +250,19 @@ export class Engine {
     if (!this.ctx || !this.node || this.recording) return;
     this.recording = new Recording(this.ctx.sampleRate);
     this.fullNotified = false;
-    this.send({ type: "record", on: true });
+    this.send({ type: "record", on: true, id: ++this.recordingId });
   }
 
   /** Stop recording; the WAV file of everything recorded, or null if nothing was. */
   stopRecording(): Promise<Blob | null> {
     if (!this.recording) return Promise.resolve(null);
     if (!this.recordingDone) {
-      this.send({ type: "record", on: false });
+      this.send({ type: "record", on: false, id: this.recordingId });
       // The audio thread answers at once; if it never does (it crashed), keep what arrived.
-      setTimeout(() => this.finishRecording(), RECORD_STOP_WAIT_MS);
+      const rec = this.recording;
+      this.recordingWait = setTimeout(() => {
+        if (this.recording === rec) this.finishRecording();
+      }, RECORD_STOP_WAIT_MS);
     }
     return new Promise((resolve) => {
       const previous = this.recordingDone;
@@ -262,9 +273,10 @@ export class Engine {
     });
   }
 
-  private onAudio(pcm: Int16Array, last: boolean): void {
+  private onAudio(id: number, pcm: Int16Array, last: boolean): void {
     const rec = this.recording;
-    if (!rec) return;
+    // Audio of a recording that already ended (it timed out) is not this one's.
+    if (!rec || id !== this.recordingId) return;
     if (!last) {
       if (!rec.add(pcm) && !this.fullNotified) {
         this.fullNotified = true;
@@ -280,6 +292,8 @@ export class Engine {
     const rec = this.recording;
     const done = this.recordingDone;
     if (!rec || !done) return;
+    if (this.recordingWait !== null) clearTimeout(this.recordingWait);
+    this.recordingWait = null;
     this.recording = null;
     this.recordingDone = null;
     done(rec.seconds > 0 ? rec.toWav() : null);
@@ -323,6 +337,23 @@ export class Engine {
     for (const resolve of this.requests.values()) resolve({ flash: null, error: "The firmware stopped." });
     this.requests.clear();
     this.setState("idle");
+  }
+
+  /** The worklet is gone, with whatever it ran: nothing runs, and a boot in progress fails. */
+  private audioThreadDied(): void {
+    const message = "The sound engine stopped. Start the firmware again.";
+    this.generation++;
+    this.cancelStart?.();
+    this.cancelStart = null;
+    for (const waiter of this.bootWaiters.values()) waiter.reject(new Error(message));
+    this.bootWaiters.clear();
+    this.session = null;
+    this.confirmed = null;
+    this.cancelled.clear();
+    this.sent.clear();
+    for (const resolve of this.requests.values()) resolve({ flash: null, error: message });
+    this.requests.clear();
+    this.setState("error", message);
   }
 
   private cancelBoots(): void {
@@ -468,12 +499,14 @@ export class Engine {
       case "flash-changed":
         return;
       case "audio":
-        this.onAudio(m.pcm, m.last === true);
+        this.onAudio(m.id, m.pcm, m.last === true);
         return;
       case "error": {
         if (m.seq !== undefined) this.sent.delete(m.seq);
         // The emulator crashed: the worklet runs nothing a failed boot could go back to.
         if (m.fatal && m.seq === this.confirmed?.seq) this.confirmed = null;
+        // The emulator crashed while recording: end the recording with the audio it has.
+        if (m.fatal && this.recording && !this.recordingDone) this.events.recordingEnds("failed");
         const waiter = m.seq !== undefined ? this.bootWaiters.get(m.seq) : undefined;
         if (waiter) {
           this.bootWaiters.delete(m.seq!);

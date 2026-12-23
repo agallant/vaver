@@ -133,6 +133,7 @@ class Fm1Processor extends Processor {
   /** While recording: interleaved 16-bit frames, sent on when a quarter second is full. */
   private recording: Int16Array | null = null;
   private recorded = 0;
+  private recordId = 0;
 
   constructor() {
     super();
@@ -180,12 +181,14 @@ class Fm1Processor extends Processor {
     }
     if (m.type === "record") {
       if (m.on) {
+        this.flushRecording();
         this.recording = new Int16Array(RECORD_CHUNK * 2);
         this.recorded = 0;
-      } else {
+        this.recordId = m.id;
+      } else if (m.id === this.recordId) {
         this.flushRecording();
         this.recording = null;
-        this.post({ type: "audio", pcm: new Int16Array(0), last: true });
+        this.post({ type: "audio", id: m.id, pcm: new Int16Array(0), last: true });
       }
       return;
     }
@@ -412,7 +415,7 @@ class Fm1Processor extends Processor {
   private flushRecording(): void {
     if (!this.recording || this.recorded === 0) return;
     const pcm = this.recorded === RECORD_CHUNK ? this.recording : this.recording.slice(0, this.recorded * 2);
-    this.post({ type: "audio", pcm }, [pcm.buffer]);
+    this.post({ type: "audio", id: this.recordId, pcm }, [pcm.buffer]);
     this.recording = new Int16Array(RECORD_CHUNK * 2);
     this.recorded = 0;
   }
