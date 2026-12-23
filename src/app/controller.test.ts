@@ -741,8 +741,8 @@ describe("Controller: watching a firmware build", () => {
     engine.events.saved(first, voices);
     await until(async () => (await db.getSave(first))?.sectors.length === 1, "the save");
 
-    const getSave = db.getSave.bind(db);
-    const spy = vi.spyOn(db, "getSave").mockImplementation((hash) => (hash === first ? Promise.reject(new Error("unreadable")) : getSave(hash)));
+    // No saved work can be read: the last build's, nor the new build's own.
+    const spy = vi.spyOn(db, "getSave").mockRejectedValue(new Error("unreadable"));
     build.write(fakePackage(8192));
     await app.checkBuild();
     await app.checkBuild();
