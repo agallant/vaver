@@ -2,9 +2,10 @@ import "fake-indexeddb/auto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { BootCancelled, type BootRequest, type Engine, type EngineEvents } from "../engine/engine";
 import type { SyxResult } from "../engine/protocol";
+import { fakePackage } from "../firmware/fixtures";
 import { BANK_DATA, bulkDump } from "../firmware/syx";
 import { Db, type LibraryEntry } from "../storage/db";
-import { exportSave } from "../storage/flash";
+import { exportSave, type Sector } from "../storage/flash";
 import { Controller } from "./controller";
 
 /** Stands in for the sound engine: each boot waits until the test settles it. */
@@ -13,6 +14,8 @@ class FakeEngine {
   running: { hash: string; name: string } | null = null;
   booted: { hash: string; name: string } | null = null;
   saves = 0;
+  /** What the firmware's flash holds when it is saved. */
+  snapshot: Sector[] = [];
   constructor(readonly events: EngineEvents) {}
   preload(): void {}
   unlock(): Promise<void> { return Promise.resolve(); }
@@ -26,23 +29,25 @@ class FakeEngine {
     // A newer boot overtakes one still starting, as the real engine does.
     this.cancelStarting();
     return new Promise<SyxResult>((resolve, reject) => {
-      this.boots.push({
+      const boot = {
         req,
-        resolve: (syx) => {
+        resolve: (syx: SyxResult) => {
+          this.boots.splice(this.boots.indexOf(boot), 1);
           this.running = this.booted = { hash: req.hash, name: req.name };
           resolve(syx);
         },
         reject,
-      });
+      };
+      this.boots.push(boot);
     });
   }
   /** Like the real engine: hands the snapshot to the controller (persist) before resolving. */
-  saveNow(): Promise<[]> {
+  saveNow(): Promise<Sector[]> {
     this.saves++;
-    if (this.running) this.events.saved(this.running.hash, []);
-    return Promise.resolve([]);
+    if (this.running) this.events.saved(this.running.hash, this.snapshot);
+    return Promise.resolve(this.snapshot);
   }
-  /** Every boot request so far, settled or not. */
+  /** Every boot request so far, settled or not (`boots` holds those still starting). */
   requests: BootRequest[] = [];
 }
 
@@ -74,9 +79,39 @@ async function addFirmware(app: Controller, db: Db, e: LibraryEntry): Promise<vo
   app.store.set((s) => ({ library: [...s.library, e] }));
 }
 
-/** Let pending promise callbacks and IndexedDB requests run. */
+/** Wait until `ready` holds, letting promise callbacks and IndexedDB requests run meanwhile. */
+async function until(ready: () => boolean | Promise<boolean>, what: string): Promise<void> {
+  const end = Date.now() + 2000;
+  while (!(await ready())) {
+    if (Date.now() > end) throw new Error(`Timed out waiting for ${what}`);
+    await new Promise((r) => setTimeout(r, 0));
+  }
+}
+
+/** Wait until a boot is starting (each one leaves `boots` once the test settles it). */
+function nextBoot(engine: FakeEngine, hash?: string): Promise<void> {
+  return until(() => !!engine.boots[0] && (!hash || engine.boots[0].req.hash === hash), "a boot");
+}
+
+/** Wait for a notice that matches. */
+function notice(app: Controller, text: RegExp): Promise<void> {
+  return until(() => text.test(app.state.toast?.text ?? ""), `a notice like ${text}`);
+}
+
+/** Wait until the saved data names this bank (or none), in a save newer than revision `after`. */
+function savedBank(db: Db, hash: string, bankId: string | null, after = -1): Promise<void> {
+  return until(async () => {
+    const save = await db.getSave(hash);
+    return (save?.revision ?? 0) > after && (save?.bankId ?? null) === bankId;
+  }, "the saved bank");
+}
+
+/**
+ * For checks that something does NOT happen: give it every chance to (many turns of promise
+ * callbacks and IndexedDB requests) before looking.
+ */
 async function settle(): Promise<void> {
-  for (let i = 0; i < 20; i++) await new Promise((r) => setTimeout(r, 0));
+  for (let i = 0; i < 50; i++) await new Promise((r) => setTimeout(r, 0));
 }
 
 function bankFile(): File {
@@ -108,10 +143,10 @@ describe("Controller: switching firmwares", () => {
     await addFirmware(app, db, a);
     await addFirmware(app, db, b);
     const playA = app.play(a);
-    await settle();
+    await nextBoot(engine);
     expect(engine.boots.map((x) => x.req.hash)).toEqual(["ha"]);
     const playB = app.play(b);
-    await settle();
+    await nextBoot(engine, "hb");
     // A's boot was cancelled when B's started.
     expect(engine.boots.map((x) => x.req.hash)).toEqual(["hb"]);
     engine.boots[0]!.resolve("none");
@@ -127,28 +162,33 @@ describe("Controller: DX7 banks", () => {
     const fw = entry("mvave", "hm");
     await addFirmware(app, db, fw);
     const first = app.play(fw);
-    await settle();
+    await nextBoot(engine);
     engine.boots[0]!.resolve("none");
     await first;
     const bank = await app.addBank(bankFile());
     expect(bank?.names[0]).toBe("E.PIANO 1");
 
     const using = app.useBank(bank!.id);
-    await settle();
+    await nextBoot(engine);
     expect(engine.requests.at(-1)?.syx?.length).toBe(BANK_DATA + 8);
     const savesBefore = engine.saves;
+    // The voices the bank put into flash, as the firmware's next save would hold them.
+    const voices: Sector[] = [{ at: 0x1000, data: new Uint8Array([7, 8, 9]) }];
+    engine.snapshot = voices;
     engine.boots[0]!.resolve("loaded");
     await using;
-    await settle();
+    await notice(app, /patch memory/);
     expect(app.state.bankId).toBe(bank!.id);
     // Saved at once, so the saved data holds the bank even if the firmware writes nothing.
     expect(engine.saves).toBeGreaterThan(savesBefore);
     expect(app.state.toast?.text).toMatch(/patch memory/);
+    expect((await db.getSave(fw.hash))?.sectors).toEqual(voices);
 
     // The next start restores the saved data, and the bank is not loaded over it again.
     const again = app.restart();
-    await settle();
+    await nextBoot(engine);
     expect(engine.requests.at(-1)?.syx).toBeNull();
+    expect(engine.requests.at(-1)?.sectors).toEqual(voices);
     engine.boots[0]!.resolve("none");
     await again;
     expect(app.state.bankId).toBe(bank!.id);
@@ -160,12 +200,31 @@ describe("Controller: DX7 banks", () => {
     expect(app.state.banks.map((b) => b.id)).toEqual([bank!.id]);
   });
 
+  it("says the bank is kept at the next save when saving it at once fails", async () => {
+    const { app, engine, db } = setup();
+    const fw = entry("mvave", "hm");
+    await addFirmware(app, db, fw);
+    const first = app.play(fw);
+    await nextBoot(engine);
+    engine.boots[0]!.resolve("none");
+    await first;
+    const bank = await app.addBank(bankFile());
+
+    const using = app.useBank(bank!.id);
+    await nextBoot(engine);
+    vi.spyOn(engine, "saveNow").mockRejectedValueOnce(new Error("No firmware is playing."));
+    engine.boots[0]!.resolve("loaded");
+    await using;
+    await notice(app, /kept in the saved data the next time/);
+    expect(app.state.bankId).toBe(bank!.id);
+  });
+
   it("a Load whose restart does not happen is dropped, not kept for a later start", async () => {
     const { app, engine, db } = setup();
     const fw = entry("mvave", "hm");
     await addFirmware(app, db, fw);
     const first = app.play(fw);
-    await settle();
+    await nextBoot(engine);
     engine.boots[0]!.resolve("none");
     await first;
     const bank = await app.addBank(bankFile());
@@ -179,7 +238,7 @@ describe("Controller: DX7 banks", () => {
 
     putSave.mockRestore();
     const again = app.restart();
-    await settle();
+    await nextBoot(engine);
     expect(engine.requests.at(-1)?.syx).toBeNull();
     engine.boots[0]!.resolve("none");
     await again;
@@ -192,15 +251,15 @@ describe("Controller: DX7 banks", () => {
     await addFirmware(app, db, fw);
     await addFirmware(app, db, other);
     const first = app.play(fw);
-    await settle();
+    await nextBoot(engine);
     engine.boots[0]!.resolve("none");
     await first;
     const bank = await app.addBank(bankFile());
     const using = app.useBank(bank!.id);
-    await settle();
+    await nextBoot(engine);
     engine.boots[0]!.resolve("loaded");
     await using;
-    await settle();
+    await savedBank(db, fw.hash, bank!.id);
     // The restart reads a save that says otherwise (as when saves after the load failed).
     const getSave = db.getSave.bind(db);
     vi.spyOn(db, "getSave").mockImplementation(async (hash) => {
@@ -209,17 +268,17 @@ describe("Controller: DX7 banks", () => {
     });
 
     const restarting = app.restart();
-    await settle();
+    await nextBoot(engine, fw.hash);
     const switching = app.play(other); // cancels the restart before it starts
-    await settle();
+    await nextBoot(engine, other.hash);
     await restarting;
     engine.boots[0]!.resolve("none");
     await switching;
     vi.mocked(db.getSave).mockRestore();
-    // The session that ran on keeps its bank for what it saves.
+    // The session that ran on keeps its bank for what it saves (checked in that new save).
+    const before = (await db.getSave(fw.hash))?.revision ?? 0;
     engine.events.saved(fw.hash, []);
-    await settle();
-    expect((await db.getSave(fw.hash))?.bankId).toBe(bank!.id);
+    await savedBank(db, fw.hash, bank!.id, before);
   });
 
   it("says so when the bank asked for was removed before the restart used it", async () => {
@@ -227,13 +286,13 @@ describe("Controller: DX7 banks", () => {
     const fw = entry("mvave", "hm");
     await addFirmware(app, db, fw);
     const first = app.play(fw);
-    await settle();
+    await nextBoot(engine);
     engine.boots[0]!.resolve("none");
     await first;
     const bank = await app.addBank(bankFile());
     const using = app.useBank(bank!.id);
     await app.removeBank(bank!.id);
-    await settle();
+    await nextBoot(engine);
     expect(engine.requests.at(-1)?.syx).toBeNull();
     engine.boots[0]!.resolve("none");
     await using;
@@ -245,14 +304,14 @@ describe("Controller: DX7 banks", () => {
     const fw = entry("mvave", "hm");
     await addFirmware(app, db, fw);
     const first = app.play(fw);
-    await settle();
+    await nextBoot(engine);
     engine.boots[0]!.resolve("none");
     await first;
     const bank = await app.addBank(bankFile());
     await db.setValue("banks", []); // removed in another tab
 
     const using = app.useBank(bank!.id);
-    await settle();
+    await nextBoot(engine);
     expect(engine.requests.at(-1)?.syx).toBeNull();
     engine.boots[0]!.resolve("none");
     await using;
@@ -265,19 +324,18 @@ describe("Controller: DX7 banks", () => {
     const fw = entry("mvave", "a".repeat(64)); // a backup names its firmware by a full SHA-256
     await addFirmware(app, db, fw);
     const first = app.play(fw);
-    await settle();
+    await nextBoot(engine);
     engine.boots[0]!.resolve("none");
     await first;
     const bank = await app.addBank(bankFile());
     const using = app.useBank(bank!.id);
-    await settle();
+    await nextBoot(engine);
     engine.boots[0]!.resolve("loaded");
     await using;
-    await settle();
-    expect((await db.getSave(fw.hash))?.bankId).toBe(bank!.id);
+    await savedBank(db, fw.hash, bank!.id);
 
     const erasing = app.eraseSave();
-    await settle();
+    await nextBoot(engine);
     engine.boots[0]!.resolve("none");
     await erasing;
     expect(app.state.bankId).toBeNull();
@@ -285,14 +343,14 @@ describe("Controller: DX7 banks", () => {
 
     // Loaded again, then a backup restored over it: which bank that holds is not known.
     const using2 = app.useBank(bank!.id);
-    await settle();
+    await nextBoot(engine);
     engine.boots[0]!.resolve("loaded");
     await using2;
-    await settle();
+    await savedBank(db, fw.hash, bank!.id);
     expect(app.state.bankId).toBe(bank!.id);
     const backup = exportSave({ hash: fw.hash, name: fw.name, package: null, sectors: [] });
     const restoring = app.importBackup(new File([backup], "b.fm1save"));
-    await settle();
+    await nextBoot(engine);
     engine.boots[0]?.resolve("none");
     await restoring;
     expect(app.state.toast?.text).toMatch(/Restored/);
@@ -304,23 +362,134 @@ describe("Controller: DX7 banks", () => {
     const fw = entry("other", "ho");
     await addFirmware(app, db, fw);
     const first = app.play(fw);
-    await settle();
+    await nextBoot(engine);
     engine.boots[0]!.resolve("none");
     await first;
     const bank = await app.addBank(bankFile());
 
     const using = app.useBank(bank!.id);
-    await settle();
+    await nextBoot(engine);
     engine.boots[0]!.resolve("unsupported");
     await using;
-    await settle();
+    await notice(app, /no DX7 patch memory/);
     expect(app.state.bankId).toBeNull();
     expect(app.state.toast?.text).toMatch(/no DX7 patch memory/);
 
     const again = app.restart();
-    await settle();
+    await nextBoot(engine);
     expect(engine.requests.at(-1)?.syx).toBeNull();
     engine.boots[0]!.resolve("none");
     await again;
+  });
+});
+
+describe("Controller: files opened with Vaver or shared to it", () => {
+  const fwFile = (name = "mine.fwsc") => new File([fakePackage() as Uint8Array<ArrayBuffer>], name);
+
+  it("adds a firmware and waits for a tap to play it", async () => {
+    const { app, engine } = setup();
+    await app.receive([fwFile()]);
+    expect(app.state.library.map((e) => e.name)).toEqual(["mine"]);
+    expect(app.state.pending?.name).toBe("mine");
+    expect(app.state.sheet).toBeNull();
+    expect(engine.requests).toHaveLength(0); // nothing plays without a tap
+  });
+
+  it("offers to play it when a firmware is already playing", async () => {
+    const { app, engine, db } = setup();
+    const fw = entry("other", "h1");
+    await addFirmware(app, db, fw);
+    const playing = app.play(fw);
+    await nextBoot(engine);
+    engine.boots[0]!.resolve("none");
+    await playing;
+
+    await app.receive([fwFile(), bankFile()]);
+    expect(app.state.current?.name).toBe("other");
+    expect(app.state.pending).toBeNull();
+    expect(app.state.toast?.action?.label).toBe("Play");
+    // The bank that came with it is mentioned too.
+    expect(app.state.toast?.text).toMatch(/mine is in your library\. The bank is in your bank library\./);
+  });
+
+  it("adds a bank to the bank library and shows it", async () => {
+    const { app } = setup();
+    await app.receive([bankFile()]);
+    expect(app.state.banks).toHaveLength(1);
+    expect(app.state.sheet).toBe("settings");
+  });
+
+  it("says which file is not a firmware, and keeps the rest", async () => {
+    const { app } = setup();
+    await app.receive([new File([new Uint8Array(10)], "notes.txt"), bankFile(), new File([new Uint8Array(8)], "bad.syx")]);
+    expect(app.state.banks).toHaveLength(1);
+    expect(app.state.library).toHaveLength(0);
+    // The final notice names every file that was not added, banks included.
+    expect(app.state.toast?.tone).toBe("error");
+    expect(app.state.toast?.text).toMatch(/The bank is in your bank library\. Not added: notes\.txt: .+; bad\.syx: /);
+  });
+
+  it("says so when a share brings nothing it can use", async () => {
+    vi.stubGlobal("location", new URL("https://vaver.test/?share-target=123-abc"));
+    vi.stubGlobal("history", { replaceState: () => {} });
+    vi.stubGlobal("fetch", () => Promise.reject(new Error("offline")));
+    const { app } = setup();
+    await app.init();
+    expect(app.state.toast?.tone).toBe("error");
+    expect(app.state.toast?.text).toMatch(/had no firmware, bank or https link/);
+  });
+
+  it("keeps a share stored until it is in the library", async () => {
+    // A small Cache Storage: what the service worker stored for share "7-abc".
+    const store = new Map<string, Response>();
+    const base = "https://vaver.test/";
+    store.set(`${base}shared/7-abc/file-0`, new Response(fakePackage() as Uint8Array<ArrayBuffer>, { headers: { "x-name": "kept.fwsc" } }));
+    const cache = {
+      keys: async () => [...store.keys()].map((u) => new Request(u)),
+      match: async (r: Request) => store.get(r.url)?.clone(),
+      delete: async (r: Request) => store.delete(r.url),
+    };
+    vi.stubGlobal("caches", { open: async () => cache });
+    vi.stubGlobal("location", new URL(`${base}?share-target=7-abc`));
+    const cleared: number[] = [];
+    vi.stubGlobal("history", { replaceState: () => cleared.push(store.size) });
+    vi.stubGlobal("fetch", () => Promise.reject(new Error("offline")));
+    const { app, db } = setup();
+    const addToLibrary = db.addToLibrary.bind(db);
+    let storedWhileSaving = -1;
+    vi.spyOn(db, "addToLibrary").mockImplementation(async (...args) => {
+      storedWhileSaving = store.size; // a page closed now could still read the share again
+      return addToLibrary(...args);
+    });
+    await app.init();
+    expect(app.state.pending?.name).toBe("kept");
+    expect(storedWhileSaving).toBe(1);
+    expect(cleared).toEqual([1]); // the address went only once the firmware was in the library
+    expect(store.size).toBe(0);
+  });
+
+  it("puts an update off when files arrive while the work is being stored", async () => {
+    const { app } = setup();
+    const update = vi.fn();
+    expect(await app.applyUpdate(update, () => false)).toBe(false);
+    expect(update).not.toHaveBeenCalled();
+    expect(await app.applyUpdate(update)).toBe(true);
+    expect(update).toHaveBeenCalledOnce();
+  });
+
+  it("offers the shared link when none of the files could be added", async () => {
+    vi.stubGlobal("location", new URL("https://vaver.test/"));
+    const { app } = setup();
+    await app.receive([new File([new Uint8Array(10)], "page.html")], "https://example.com/fw.fwsc", ["gone.fwsc: it could not be read"]);
+    expect(app.state.toast?.action?.label).toBe("Open");
+    expect(app.state.toast?.text).toMatch(/Not added: gone\.fwsc: it could not be read; page\.html: .+ Tap "Open"/);
+  });
+
+  it("offers to download a shared link", async () => {
+    vi.stubGlobal("location", new URL("https://vaver.test/"));
+    const { app } = setup();
+    await app.receive([], "https://example.com/fw.fwsc");
+    expect(app.state.toast?.action?.label).toBe("Open");
+    expect(app.state.sheet).toBe("library");
   });
 });

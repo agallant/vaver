@@ -18,6 +18,11 @@ and FM-1 are trademarks of their owners.
   starting it. **Open a .fwsc file** plays a package from your device (a build of your own, or one
   downloaded from an author's site), and **From a link** takes any `https://` link to a package.
   On a computer you can also drop a file onto the window.
+- **From other apps**: installed on Android, Vaver is in the Share menu. Share a `.fwsc`, a
+  `.syx` bank or a link to a package from your files, browser or chat app. Installed from Chrome
+  or Edge on a computer, Vaver opens `.fwsc` and `.syx` files (Open with). A firmware joins the
+  library and waits for a tap to play, so sound never starts by surprise; a bank joins the bank
+  library. iPhone and iPad don't offer either, so use **Open a .fwsc file** there.
 - **The panel** is laid out as on the FM-1: MASTER, SELECT, PRESETS and ALGORITHM, KNOB1–4, the
   fourteen buttons and the 27 keys. Drag knobs up or down (or scroll), play chords with several
   fingers, and glide across the keys.
@@ -101,8 +106,7 @@ Each step lands without getting in the way of just picking a firmware and playin
 
 1. **Firmware development**: reload a build from disk on change, performance and timing
    readouts, screen captures, input scripts for repeatable tests.
-2. **More sources**: other firmware hubs and catalogs, opening `.fwsc` files straight from the
-   system (file handlers, share target).
+2. **More sources**: other firmware hubs and catalogs.
 
 ## Credits and licences
 

@@ -8,6 +8,7 @@ import {
 } from "../firmware/catalog";
 import { fetchPackage, fetchUrl } from "../firmware/fetch";
 import { checkPackage, fileStem } from "../firmware/fwsc";
+import { kindOf, takeShared } from "./shared";
 import { bulkDump, parseBank } from "../firmware/syx";
 import { MidiIn } from "../input/midi";
 import { Db, sha256, type LibraryEntry, type Source } from "../storage/db";
@@ -229,16 +230,30 @@ export class Controller {
     const params = new URLSearchParams(location.search);
     const fw = params.get("fw");
     const pkg = params.get("package");
-    if (pkg || fw) {
+    const shared = params.get("share-target");
+    // A share's address stays until the share is received, so a page closed midway reopens to it.
+    if (pkg || fw || shared === "failed") {
       history.replaceState(null, "", location.pathname);
     }
     if (pkg) {
-      this.store.set({ sheet: "library" });
-      this.toast(`Tap "Open" to load the firmware from ${new URL(pkg, location.href).host}.`, "info", {
-        label: "Open",
-        run: () => void this.openUrl(pkg),
-      });
+      this.offerLink(pkg);
       return;
+    }
+    if (shared === "failed") {
+      this.toast("What you shared could not be received, so nothing was added. Try sharing it again.", "error");
+    } else if (shared) {
+      const received = await takeShared(this.base, shared).catch(() => null);
+      if (!received) {
+        this.toast("What you shared could not be read, so nothing was added. Try sharing it again.", "error");
+      } else if (received.files.length || received.link) {
+        await this.receive(received.files, received.link);
+      } else {
+        this.toast("What you shared had no firmware, bank or https link in it, so nothing was added.", "error");
+      }
+      // Received (or reported): now it can go.
+      history.replaceState(null, "", location.pathname);
+      await received?.done().catch(() => {});
+      if (received && (received.files.length || received.link)) return;
     }
     const wanted = fw ? library.find((e) => e.catalogId === fw || e.id === fw) : undefined;
     const last = wanted ?? library.find((e) => e.id === this.state.settings.last);
@@ -729,6 +744,62 @@ export class Controller {
     }
   }
 
+  /** Offer to load the firmware at a link: the download waits for a tap, which also unlocks sound. */
+  private offerLink(url: string, lead = ""): void {
+    this.store.set({ sheet: "library" });
+    this.toast(`${lead}Tap "Open" to load the firmware from ${new URL(url, location.href).host}.`, lead ? "error" : "info", {
+      label: "Open",
+      run: () => void this.openUrl(url),
+    });
+  }
+
+  /**
+   * Files and links that reach Vaver from the system: opened with it, or shared to it. They come
+   * without a tap, so nothing plays yet: firmware joins the library and waits for a tap, and banks
+   * join the bank library. One notice at the end says what was added and names each file that
+   * was not (with those in `failed`, files that could not even be read).
+   */
+  async receive(files: File[], link: string | null = null, failed: string[] = []): Promise<void> {
+    let firmware: LibraryEntry | null = null;
+    let banks = 0;
+    const errors = [...failed];
+    for (const file of files) {
+      try {
+        if (kindOf(file.name) === "bank") {
+          await this.addBankFile(file);
+          banks++;
+        } else {
+          const bytes = new Uint8Array(await file.arrayBuffer());
+          firmware = await this.add(bytes, { source: "file", name: fileStem(file.name), version: "", author: "" });
+        }
+      } catch (e) {
+        errors.push(`${file.name}: ${errorText(e)}`);
+      }
+    }
+    const notes = [
+      banks ? (banks === 1 ? "The bank is in your bank library." : `${banks} banks are in your bank library.`) : "",
+      errors.length ? `Not added: ${errors.join("; ")}` : "",
+    ].filter(Boolean).join(" ");
+    const tone = errors.length ? "error" : "info";
+    if (firmware) {
+      const entry = firmware;
+      if (this.state.current || this.starting) {
+        this.toast(`${entry.name} is in your library.${notes ? ` ${notes}` : ""}`, tone, { label: "Play", run: () => void this.play(entry) });
+      } else {
+        // The big Play button offers it; the sheet stays shut so nothing hides that.
+        this.store.set({ pending: entry, sheet: null });
+        if (notes) this.toast(notes, tone);
+      }
+    } else if (banks) {
+      this.store.set({ sheet: "settings" });
+      this.toast(notes, tone);
+    } else if (link) {
+      this.offerLink(link, errors.length ? `${notes} ` : "");
+    } else if (errors.length) {
+      this.toast(notes, "error");
+    }
+  }
+
   /** Open a package from any https link that allows it. */
   async openUrl(url: string): Promise<void> {
     const unlocking = this.engine.unlock().catch(() => {});
@@ -901,8 +972,12 @@ export class Controller {
   }
 
   /** Take a new version of the app, once the current work is safely stored (and frozen). */
-  async applyUpdate(update: () => void): Promise<void> {
-    if (this.updating) return;
+  /**
+   * Store the firmware's work, then take the update. `stillQuiet` is asked again once the work is
+   * stored; if it says no (files arrived meanwhile), the update waits. Says whether it went ahead.
+   */
+  async applyUpdate(update: () => void, stillQuiet: () => boolean = () => true): Promise<boolean> {
+    if (this.updating) return false;
     // No firmware may start until the page reloads: it would run unpaused and its work be lost.
     this.updating = true;
     this.cancelSwitch?.();
@@ -910,10 +985,10 @@ export class Controller {
     this.switchToken++;
     this.starting = null;
     this.engine.cancelStarting();
-    if (!(await this.saveAll(true))) {
+    if (!(await this.saveAll(true)) || !stillQuiet()) {
       this.updating = false;
       this.reconcile();
-      return;
+      return false;
     }
     const token = this.switchToken;
     update();
@@ -926,6 +1001,7 @@ export class Controller {
         this.engine.resume();
       }
     }, UPDATE_RELOAD_MS);
+    return true;
   }
 
   /**
@@ -1014,13 +1090,18 @@ export class Controller {
   /** Add a .syx bank to the patch library. */
   async addBank(file: File): Promise<BankRecord | null> {
     try {
-      const { data, names } = parseBank(new Uint8Array(await file.arrayBuffer()));
-      const id = (await sha256(data)).slice(0, 16);
-      return await this.banksTurn(() => this.storeBank(file, id, data, names));
+      return await this.addBankFile(file);
     } catch (e) {
       this.toast(errorText(e), "error");
       return null;
     }
+  }
+
+  /** addBank(), throwing what goes wrong. */
+  private async addBankFile(file: File): Promise<BankRecord> {
+    const { data, names } = parseBank(new Uint8Array(await file.arrayBuffer()));
+    const id = (await sha256(data)).slice(0, 16);
+    return this.banksTurn(() => this.storeBank(file, id, data, names));
   }
 
   /**

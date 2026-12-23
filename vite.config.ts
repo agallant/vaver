@@ -42,6 +42,28 @@ export default defineConfig({
         background_color: "#0c0d10",
         theme_color: "#0c0d10",
         categories: ["music", "entertainment", "utilities"],
+        // Open .fwsc and .syx files from the system (installed app, Chromium on computers), and
+        // take them shared from other apps (Android). public/share-target.js receives a share.
+        file_handlers: [
+          { action: base, accept: { "application/x-fwsc": [".fwsc"], "application/x-sysex": [".syx"] } },
+        ],
+        share_target: {
+          action: `${base}share-target`,
+          method: "POST",
+          enctype: "multipart/form-data",
+          params: {
+            title: "title",
+            text: "text",
+            url: "url",
+            files: [
+              {
+                name: "files",
+                accept: [".fwsc", ".syx", "application/octet-stream", "application/x-fwsc", "application/x-sysex", "audio/x-sysex"],
+              },
+            ],
+          },
+        },
+        launch_handler: { client_mode: ["focus-existing", "auto"] },
         icons: [
           { src: "icons/icon-192.png", sizes: "192x192", type: "image/png" },
           { src: "icons/icon-512.png", sizes: "512x512", type: "image/png" },
@@ -54,6 +76,7 @@ export default defineConfig({
         // The live site's worker also controls /pr-preview/…; leave previews alone.
         navigateFallbackDenylist: [/\/pr-preview\//],
         cleanupOutdatedCaches: true,
+        importScripts: ["share-target.js"],
       },
     }),
   ],
