@@ -21,8 +21,10 @@ and FM-1 are trademarks of their owners.
 - **Developing a firmware**: in Chrome or Edge on a computer, **Watch a build** (in the
   library) plays a `.fwsc` from disk and plays it again each time your build writes a new one.
   The build keeps one library entry ("Your build"), and each new build starts from the last one's
-  saved work, so you can keep testing where you were. A half-written file is skipped until it is
-  whole.
+  saved work, so you can keep testing where you were. A new file is taken once it has stopped
+  changing for a second. The format doesn't say how long a whole file is, so have your build
+  write the file in one go (write it elsewhere, then move it into place) so a half-written one is
+  never seen.
 - **From other apps**: installed on Android, Vaver is in the Share menu. Share a `.fwsc`, a
   `.syx` bank or a link to a package from your files, browser or chat app. Installed from Chrome
   or Edge on a computer, Vaver opens `.fwsc` and `.syx` files (Open with). A firmware joins the
