@@ -88,6 +88,7 @@ button { font: inherit; color: inherit; }
 .icon-button {
   display: inline-grid;
   place-items: center;
+  flex: none;
   width: 44px; height: 44px;
   padding: 0;
   border: 0;
@@ -658,13 +659,13 @@ kbd {
 }
 
 /*
- * Narrow phones: the share chip keeps only its icon, and while it shows the top bar drops the logo
- * and its gaps, so every control keeps a full-size tap target.
+ * Narrow phones: the share chip keeps only its icon, and while it or the Stop timer shows, the top
+ * bar drops the logo and its gaps, so every control keeps a full-size tap target.
  */
 @media (max-width: 420px) {
   .chip-pair .chip { min-width: 44px; padding: 0.3rem 0.7rem; }
   .chip-pair .chip span { display: none; }
-  .topbar:has(.chip-pair) { gap: 0; padding-inline: 0.25rem; }
-  .topbar:has(.chip-pair) .brand { display: none; }
-  .topbar:has(.chip-pair) .offline { width: 24px; }
+  .topbar:has(.chip-pair, .chip.recording) { gap: 0; padding-inline: 0.25rem; }
+  .topbar:has(.chip-pair, .chip.recording) .brand { display: none; }
+  .topbar:has(.chip-pair, .chip.recording) .offline { width: 24px; }
 }
