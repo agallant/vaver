@@ -247,6 +247,8 @@ export class Controller {
       } else if (received.files.length || received.link) {
         await this.receive(received.files, received.link);
         return;
+      } else {
+        this.toast("What you shared had no firmware, bank or https link in it, so nothing was added.", "error");
       }
     }
     const wanted = fw ? library.find((e) => e.catalogId === fw || e.id === fw) : undefined;

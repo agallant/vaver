@@ -429,6 +429,16 @@ describe("Controller: files opened with Vaver or shared to it", () => {
     expect(app.state.toast?.text).toMatch(/The bank is in your bank library\. Not added: notes\.txt: .+; bad\.syx: /);
   });
 
+  it("says so when a share brings nothing it can use", async () => {
+    vi.stubGlobal("location", new URL("https://vaver.test/?share-target=123-abc"));
+    vi.stubGlobal("history", { replaceState: () => {} });
+    vi.stubGlobal("fetch", () => Promise.reject(new Error("offline")));
+    const { app } = setup();
+    await app.init();
+    expect(app.state.toast?.tone).toBe("error");
+    expect(app.state.toast?.text).toMatch(/had no firmware, bank or https link/);
+  });
+
   it("offers the shared link when none of the files could be added", async () => {
     vi.stubGlobal("location", new URL("https://vaver.test/"));
     const { app } = setup();
