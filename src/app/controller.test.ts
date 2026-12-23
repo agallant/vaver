@@ -796,6 +796,31 @@ describe("Controller: watching a firmware build", () => {
     await until(async () => (await db.getPackage(first)) === undefined, "the package to go");
   });
 
+  it("never leaves a build's latest work behind when the next builds come quickly", async () => {
+    const { app, engine } = setup();
+    const build = new Build();
+    const first = await watched(app, engine, build);
+    // The firmware is still writing its memory, so pausing it to save fails, again and again.
+    vi.spyOn(engine, "saveNow").mockRejectedValue(new Error("Still writing."));
+    const requests = engine.requests.length;
+    for (const size of [8192, 12288]) {
+      build.write(fakePackage(size));
+      await app.checkBuild();
+      await app.checkBuild();
+      await settle();
+      // Each new build waits: a switch it makes by itself never goes ahead unsaved.
+      expect(engine.requests.length).toBe(requests);
+      expect(app.state.current?.hash).toBe(first);
+      expect(app.state.toast?.text).toMatch(/could not be saved/);
+    }
+    // A tap to play it again, after the warning, leaves anyway: that one was asked for.
+    const playing = app.play(app.state.library.find((e) => e.id === "dev:my-fw")!);
+    await nextBoot(engine);
+    engine.boots[0]!.resolve("none");
+    await playing;
+    expect(app.state.current?.hash).not.toBe(first);
+  });
+
   it("removes a replaced build's package when the build is removed", async () => {
     const { app, engine, db } = setup();
     const build = new Build();

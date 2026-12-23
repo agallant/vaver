@@ -458,7 +458,7 @@ export class Controller {
   }
 
   /** Play a library entry. Call from a user gesture. Says whether this play started it. */
-  async play(entry: LibraryEntry): Promise<boolean> {
+  async play(entry: LibraryEntry, opts: { auto?: boolean } = {}): Promise<boolean> {
     if (this.updating) {
       this.toast("Vaver is updating. It will reload in a moment.");
       return false;
@@ -483,7 +483,7 @@ export class Controller {
       const bytes = await sw.wait(this.db.getPackage(entry.hash));
       if (!bytes) throw new Error(`${entry.name} is no longer on this device. Download it again from the library.`);
       await sw.wait(unlocking);
-      await this.boot(entry, bytes, sw);
+      await this.boot(entry, bytes, sw, opts.auto ?? false);
       return sw.live();
     } catch (e) {
       // Stopped or replaced by another firmware before it started: nothing went wrong.
@@ -562,7 +562,8 @@ export class Controller {
     };
   }
 
-  private async boot(entry: LibraryEntry, bytes: Uint8Array, sw: Switch): Promise<void> {
+  /** `auto`: a switch nobody asked for (a watched build), which never leaves work unsaved. */
+  private async boot(entry: LibraryEntry, bytes: Uint8Array, sw: Switch, auto: boolean): Promise<void> {
     sw.current();
     // Keep the current firmware's work before switching away from it.
     const leaving = this.engine.running;
@@ -574,8 +575,8 @@ export class Controller {
       } catch (e) {
         if (e instanceof BootCancelled) throw e;
         // Still writing its memory (or unreadable): switching now loses what it wrote since its
-        // last save, so only a second try, soon after this warning, goes ahead.
-        const again = this.unsaved?.session === leaving && performance.now() - this.unsaved.at < UNSAVED_RETRY_MS;
+        // last save, so only a second try, soon after this warning, goes ahead: one asked for.
+        const again = !auto && this.unsaved?.session === leaving && performance.now() - this.unsaved.at < UNSAVED_RETRY_MS;
         if (!again) {
           this.unsaved = { session: leaving, at: performance.now() };
           throw new Error(`${leaving.name}'s latest changes could not be saved: it is still writing to its memory. Switch again to leave it anyway.`, { cause: e });
@@ -896,7 +897,7 @@ export class Controller {
     }
     watch.taken = stamp;
     if (this.watch !== watch) return;
-    if ((await this.play(entry)) && this.state.current?.hash === entry.hash) {
+    if ((await this.play(entry, { auto: true })) && this.state.current?.hash === entry.hash) {
       this.toast(`Playing the build of ${new Date(file.lastModified).toLocaleTimeString()}.`);
     }
   }
