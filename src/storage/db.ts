@@ -21,6 +21,11 @@ export interface LibraryEntry {
   size: number;
   addedAt: number;
   playedAt: number;
+  /**
+   * A build of the firmware in development: the package whose saved work it starts from while it
+   * has none of its own (the last build's, or what that one would have started from).
+   */
+  continues?: string;
 }
 
 export interface SaveRecord {

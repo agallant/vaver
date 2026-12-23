@@ -632,8 +632,6 @@ export class Controller {
     let syx: SyxResult;
     try {
       syx = await sw.wait(booting);
-      // A new build that started from the last one's work saves its own from now on.
-      this.devCarry.delete(entry.hash);
     } catch (e) {
       // Unless a newer start of this firmware has set its own since.
       if (this.saveBankOwners.get(entry.hash) === owner) {
@@ -668,11 +666,12 @@ export class Controller {
    * The saved work a firmware starts from. A new build of the firmware in development that has
    * none of its own starts from the last build's, read here: after the last build was paused and
    * its final work stored, so nothing it wrote since an earlier save is left behind. It is not
-   * copied: the new build's own saves take over from its first one. If either save cannot be read,
-   * the build does not start, rather than start without work it has, or write over it.
+   * copied: the new build's own saves take over from its first one. Which build it continues is
+   * kept with its library entry, so it holds across a reload until then. If either save cannot be
+   * read, the build does not start, rather than start without work it has, or write over it.
    */
   private async startingSave(entry: LibraryEntry): Promise<SaveRecord | undefined> {
-    const from = this.devCarry.get(entry.hash);
+    const from = entry.continues;
     if (!from) return this.db.getSave(entry.hash).catch(() => undefined);
     const read = (hash: string) => this.db.getSave(hash).then((v) => v ?? null, () => undefined);
     const own = await read(entry.hash);
@@ -805,7 +804,6 @@ export class Controller {
   private checkingBuild: Promise<void> | null = null;
   private readonly watchMs: number;
   /** A new build that starts from the work of the build it replaced: its hash, to that one's. */
-  private devCarry = new Map<string, string>();
   /** Replaced builds whose packages go once nothing uses them. */
   private devLeftovers = new Set<string>();
 
@@ -1031,6 +1029,8 @@ export class Controller {
     // transaction as its replacement, to play or export that work.
     const replaced = previous && previous.hash !== hash ? previous : undefined;
     let hasWork = false;
+    // The same package added again keeps what it continues.
+    let continues = previous?.hash === hash ? previous.continues : undefined;
     if (replaced) {
       // An old version that is playing may still save work (it can go on playing after the
       // download), so it is kept. Otherwise keep it if it has saved work, or if that cannot be
@@ -1045,16 +1045,19 @@ export class Controller {
       if (meta.source === "dev") {
         // A new build of the firmware being developed replaces the last one, and starts from its
         // work (see startingSave()), so the last build is not kept as an entry: unless its work
-        // cannot be read, which is kept with it rather than lost. Its package goes once unused.
+        // cannot be read, which is kept with it rather than lost, and the new build then does not
+        // start until it can be. A last build with no work of its own yet carries on what it
+        // would have started from. Its package goes once unused.
         hasWork = oldSave === undefined;
-        if (!hasWork) {
-          // A last build that never started carries on what it would have started from.
-          this.devCarry.set(hash, this.devCarry.get(replaced.hash) ?? replaced.hash);
-          this.devLeftovers.add(replaced.hash);
-        }
+        continues = oldSave === null || (oldSave && !oldSave.sectors.length)
+          ? replaced.continues ?? replaced.hash
+          : replaced.hash;
+        if (!hasWork) this.devLeftovers.add(replaced.hash);
       }
     }
-    // A watch stopped meanwhile changes nothing.
+    if (continues) entry.continues = continues;
+    // A watch stopped meanwhile changes nothing. One stopped once the write below has begun lets
+    // it finish: the new build is then in the library, just not played.
     if (guard && !guard()) throw new WatchStopped();
     // Plays wait for their turn until this is done, so the old version is in use now only if it
     // was before: kept in the same transaction as its replacement, or not at all.

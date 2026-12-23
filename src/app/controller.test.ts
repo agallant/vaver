@@ -51,9 +51,8 @@ class FakeEngine {
   requests: BootRequest[] = [];
 }
 
-function setup(): { app: Controller; engine: FakeEngine; db: Db } {
-  // A fresh database for each test.
-  const db = new Db(new IDBFactory());
+/** A controller on a fresh database, or on `db` to reopen Vaver on one. */
+function setup(db = new Db(new IDBFactory())): { app: Controller; engine: FakeEngine; db: Db } {
   let engine!: FakeEngine;
   const app = new Controller("/", {
     db,
@@ -628,15 +627,13 @@ describe("Controller: watching a firmware build", () => {
     const { app, engine, db } = setup();
     const build = new Build();
     const first = await watched(app, engine, build);
-    const addToLibrary = db.addToLibrary.bind(db);
-    vi.spyOn(db, "addToLibrary").mockImplementation((...args) => {
-      app.stopWatching(); // stopped while the build waits for its turn
-      return addToLibrary(...args);
-    });
-    // Stopped just before the entry is written: the check inside the turn catches it.
-    vi.spyOn(db, "getSave").mockImplementationOnce(async () => {
+    vi.spyOn(db, "addToLibrary");
+    // Stopped while the build waits in its turn, before its entry is written: the check inside
+    // the turn catches it.
+    const getSave = db.getSave.bind(db);
+    vi.spyOn(db, "getSave").mockImplementationOnce(async (hash) => {
       app.stopWatching();
-      return undefined;
+      return getSave(hash);
     });
     build.write(fakePackage(8192));
     await app.checkBuild();
@@ -644,6 +641,123 @@ describe("Controller: watching a firmware build", () => {
     await settle();
     expect(app.state.library.map((e) => e.hash)).toEqual([first]);
     expect(db.addToLibrary).not.toHaveBeenCalled();
+  });
+
+  it("lets a build's write finish when the watch stops during it, without playing it", async () => {
+    const { app, engine, db } = setup();
+    const build = new Build();
+    const first = await watched(app, engine, build);
+    const addToLibrary = db.addToLibrary.bind(db);
+    vi.spyOn(db, "addToLibrary").mockImplementation((...args) => {
+      app.stopWatching(); // the write has begun
+      return addToLibrary(...args);
+    });
+    const requests = engine.requests.length;
+    build.write(fakePackage(8192));
+    await app.checkBuild();
+    await app.checkBuild();
+    await settle();
+    // The new build is in the library, not played: the last one plays on.
+    const [only] = app.state.library;
+    expect(app.state.library).toHaveLength(1);
+    expect(only?.id).toBe("dev:my-fw");
+    expect(only?.hash).not.toBe(first);
+    expect(engine.requests.length).toBe(requests);
+    expect(app.state.current?.hash).toBe(first);
+    expect(app.state.watching).toBeNull();
+  });
+
+  it("starts a new build from the last one's work after a reload, until it saves its own", async () => {
+    const { app, engine, db } = setup();
+    const build = new Build();
+    const first = await watched(app, engine, build);
+    const voices: Sector[] = [{ at: 0x2000, data: new Uint8Array([1, 2, 3]) }];
+    engine.snapshot = voices;
+    engine.events.saved(first, voices);
+    await until(async () => (await db.getSave(first))?.sectors.length === 1, "the save");
+    // The new build starts, then Vaver closes before it saves anything.
+    build.write(fakePackage(8192));
+    await app.checkBuild();
+    const checking = app.checkBuild();
+    await nextBoot(engine);
+    engine.boots[0]!.resolve("none");
+    await checking;
+    const second = app.state.current!.hash;
+    expect(await db.getSave(second)).toBeUndefined();
+
+    const reopen = async () => {
+      const again = setup(db);
+      again.app.store.set({ library: await db.library() });
+      const playing = again.app.play(again.app.state.library[0]!);
+      await nextBoot(again.engine);
+      const sectors = again.engine.requests.at(-1)!.sectors;
+      again.engine.boots[0]!.resolve("none");
+      await playing;
+      return { ...again, sectors };
+    };
+    const reopened = await reopen();
+    expect(reopened.app.state.current?.hash).toBe(second);
+    expect(reopened.sectors).toEqual(voices);
+    // Once it has saved its own, that is what it starts from.
+    const own: Sector[] = [{ at: 0x2000, data: new Uint8Array([9]) }];
+    reopened.engine.events.saved(second, own);
+    await until(async () => (await db.getSave(second))?.sectors.length === 1, "its own save");
+    expect((await reopen()).sectors).toEqual(own);
+  });
+
+  it("starts a build from the work of the last one that had any", async () => {
+    const { app, engine, db } = setup();
+    const build = new Build();
+    const first = await watched(app, engine, build);
+    const voices: Sector[] = [{ at: 0x2000, data: new Uint8Array([7]) }];
+    engine.snapshot = voices;
+    engine.events.saved(first, voices);
+    await until(async () => (await db.getSave(first))?.sectors.length === 1, "the save");
+    // A build that fails to start, so it never has work of its own.
+    build.write(fakePackage(8192));
+    await app.checkBuild();
+    const failing = app.checkBuild();
+    await nextBoot(engine);
+    engine.boots.splice(0)[0]!.reject(new Error("crashed"));
+    await failing;
+    expect(app.state.current?.hash).toBe(first);
+    // The next one carries on from the first build's work.
+    build.write(fakePackage(12288));
+    await app.checkBuild();
+    const checking = app.checkBuild();
+    await nextBoot(engine);
+    expect(engine.requests.at(-1)?.sectors).toEqual(voices);
+    engine.boots[0]!.resolve("none");
+    await checking;
+    expect(app.state.current?.hash).not.toBe(first);
+  });
+
+  it("does not start a build empty when the last build's work cannot be read", async () => {
+    const { app, engine, db } = setup();
+    const build = new Build();
+    const first = await watched(app, engine, build);
+    const voices: Sector[] = [{ at: 0x2000, data: new Uint8Array([1]) }];
+    engine.snapshot = voices;
+    engine.events.saved(first, voices);
+    await until(async () => (await db.getSave(first))?.sectors.length === 1, "the save");
+
+    const getSave = db.getSave.bind(db);
+    const spy = vi.spyOn(db, "getSave").mockImplementation((hash) => (hash === first ? Promise.reject(new Error("unreadable")) : getSave(hash)));
+    build.write(fakePackage(8192));
+    await app.checkBuild();
+    await app.checkBuild();
+    await settle();
+    // The last build is kept with its work, and the new one waits until that can be read.
+    expect(app.state.library).toHaveLength(2);
+    expect(app.state.current?.hash).toBe(first);
+    expect(app.state.toast?.text).toMatch(/could not be read, so it was not started/);
+    spy.mockRestore();
+    const next = app.state.library.find((e) => e.id === "dev:my-fw")!;
+    const playing = app.play(next);
+    await nextBoot(engine);
+    expect(engine.requests.at(-1)?.sectors).toEqual(voices);
+    engine.boots[0]!.resolve("none");
+    await playing;
   });
 
   it("says a build plays only when it does", async () => {
