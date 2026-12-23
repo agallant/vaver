@@ -22,10 +22,11 @@ export interface LibraryEntry {
   addedAt: number;
   playedAt: number;
   /**
-   * A build of the firmware in development: the package whose saved work it starts from while it
-   * has none of its own (the last build's, or what that one would have started from).
+   * A build of the firmware in development: the packages whose saved work it starts from while it
+   * has none of its own, latest first (the last build's, then what that one would have started
+   * from). The first with saved work is the one.
    */
-  continues?: string;
+  continues?: string[];
 }
 
 export interface SaveRecord {

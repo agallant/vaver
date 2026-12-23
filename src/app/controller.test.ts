@@ -732,6 +732,38 @@ describe("Controller: watching a firmware build", () => {
     expect(app.state.current?.hash).not.toBe(first);
   });
 
+  it("keeps every build it may continue while the last one's work cannot be read", async () => {
+    const { app, engine, db } = setup();
+    const build = new Build();
+    const first = await watched(app, engine, build);
+    const voices: Sector[] = [{ at: 0x2000, data: new Uint8Array([5]) }];
+    engine.snapshot = voices;
+    engine.events.saved(first, voices);
+    await until(async () => (await db.getSave(first))?.sectors.length === 1, "the save");
+    // A build that fails to start, so it has no work of its own and continues the first.
+    build.write(fakePackage(8192));
+    await app.checkBuild();
+    const failing = app.checkBuild();
+    await nextBoot(engine);
+    engine.boots.splice(0)[0]!.reject(new Error("crashed"));
+    await failing;
+    const second = app.state.library.find((e) => e.id === "dev:my-fw")!.hash;
+    // Its saved work cannot be read when the next build replaces it, and turns out to be none.
+    const getSave = db.getSave.bind(db);
+    const spy = vi.spyOn(db, "getSave").mockImplementation((hash) => (hash === second ? Promise.reject(new Error("unreadable")) : getSave(hash)));
+    build.write(fakePackage(12288));
+    await app.checkBuild();
+    await app.checkBuild();
+    await settle();
+    spy.mockRestore();
+    // So the next build starts from the first build's work.
+    const playing = app.play(app.state.library.find((e) => e.id === "dev:my-fw")!);
+    await nextBoot(engine);
+    expect(engine.requests.at(-1)?.sectors).toEqual(voices);
+    engine.boots[0]!.resolve("none");
+    await playing;
+  });
+
   it("does not start a build empty when the last build's work cannot be read", async () => {
     const { app, engine, db } = setup();
     const build = new Build();

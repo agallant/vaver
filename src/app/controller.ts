@@ -667,21 +667,22 @@ export class Controller {
    * The saved work a firmware starts from. A new build of the firmware in development that has
    * none of its own starts from the last build's, read here: after the last build was paused and
    * its final work stored, so nothing it wrote since an earlier save is left behind. It is not
-   * copied: the new build's own saves take over from its first one. Which build it continues is
-   * kept with its library entry, so it holds across a reload until then. If either save cannot be
-   * read, the build does not start, rather than start without work it has, or write over it.
+   * copied: the new build's own saves take over from its first one. Which builds it continues is
+   * kept with its library entry, so it holds across a reload until then. If a save it needs cannot
+   * be read, the build does not start, rather than start without work it has, or write over it.
    */
   private async startingSave(entry: LibraryEntry): Promise<SaveRecord | undefined> {
     const from = entry.continues;
-    if (!from) return this.db.getSave(entry.hash).catch(() => undefined);
-    const read = (hash: string) => this.db.getSave(hash).then((v) => v ?? null, () => undefined);
+    if (!from?.length) return this.db.getSave(entry.hash).catch(() => undefined);
+    const unreadable = () => new Error(`The saved work for ${entry.name} could not be read, so it was not started. Try again.`);
+    const read = (hash: string) => this.db.getSave(hash).then((v) => v ?? null, () => { throw unreadable(); });
     const own = await read(entry.hash);
-    const last = own === null ? await read(from) : null;
-    if (own === undefined || last === undefined) {
-      throw new Error(`The saved work for ${entry.name} could not be read, so it was not started. Try again.`);
-    }
     if (own) return own;
-    return last?.sectors.length ? { ...last, hash: entry.hash, revision: 0, updatedAt: 0 } : undefined;
+    for (const hash of from) {
+      const last = await read(hash);
+      if (last?.sectors.length) return { ...last, hash: entry.hash, revision: 0, updatedAt: 0 };
+    }
+    return undefined;
   }
 
   /**
@@ -1050,9 +1051,11 @@ export class Controller {
         // start until it can be. A last build with no work of its own yet carries on what it
         // would have started from. Its package goes once unused.
         hasWork = oldSave === undefined;
-        continues = oldSave === null || (oldSave && !oldSave.sectors.length)
-          ? replaced.continues ?? replaced.hash
-          : replaced.hash;
+        // One whose work cannot be read yet is tried first, then what it continues.
+        const before = replaced.continues ?? [];
+        continues = oldSave === undefined ? [replaced.hash, ...before]
+          : oldSave?.sectors.length ? [replaced.hash]
+          : before.length ? before : [replaced.hash];
         if (!hasWork) this.devLeftovers.add(replaced.hash);
       }
     }
