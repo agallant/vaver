@@ -20,8 +20,6 @@ import { Store } from "./store";
 
 /** How long after a failed save before a switch a second try leaves the firmware anyway. */
 const UNSAVED_RETRY_MS = 30_000;
-/** How many builds back a new build of a firmware in development looks for saved work. */
-const MAX_CONTINUES = 16;
 export type Sheet = null | "library" | "settings";
 
 export interface Toast {
@@ -906,13 +904,18 @@ export class Controller {
     }
   }
 
-  /** Remove the packages of replaced builds that nothing uses any more. */
-  private async sweepBuilds(): Promise<void> {
-    for (const hash of [...this.devLeftovers]) {
-      if (this.inUse(hash) || this.state.library.some((e) => e.hash === hash)) continue;
-      this.devLeftovers.delete(hash);
-      await this.db.removePackage(hash).catch(() => {});
-    }
+  /**
+   * Remove the packages of replaced builds that nothing uses any more. It takes its turn with
+   * library changes, so a package being added back meanwhile is in the library when it looks.
+   */
+  private sweepBuilds(): Promise<void> {
+    return this.exclusive(async () => {
+      for (const hash of [...this.devLeftovers]) {
+        if (this.inUse(hash) || this.state.library.some((e) => e.hash === hash)) continue;
+        // One that fails to go stays on the list, for the next sweep to try again.
+        await this.db.removePackage(hash).then(() => this.devLeftovers.delete(hash), () => {});
+      }
+    });
   }
 
   /** Offer to load the firmware at a link: the download waits for a tap, which also unlocks sound. */
@@ -1054,7 +1057,9 @@ export class Controller {
         // cannot be read, which is kept with it rather than lost, and the new build then does not
         // start until it can be. Its package goes once unused.
         hasWork = oldSave === undefined;
-        continues = [replaced.hash, ...(replaced.continues ?? [])].slice(0, MAX_CONTINUES);
+        // A last build with saved work of its own (which stays, and holds its final work once it
+        // is paused) is as far back as it needs to look. One without looks on past it.
+        continues = oldSave ? [replaced.hash] : [replaced.hash, ...(replaced.continues ?? [])];
         if (!hasWork) this.devLeftovers.add(replaced.hash);
       }
     }
@@ -1273,8 +1278,10 @@ export class Controller {
     await this.saveQueue;
     // The bank goes with it: it starts from its own voices. A build that would start from the last
     // one's work keeps an empty save instead, so it starts afresh.
-    const entry = this.state.library.find((e) => e.id === cur.id && e.hash === cur.hash);
-    if (entry?.continues?.length) await this.db.putSave({ hash: cur.hash, sectors: [], revision: 0, updatedAt: Date.now(), bankId: null });
+    // That is the one it plays, or a newer build that failed to start in its place and would
+    // continue it.
+    const continued = this.state.library.some((e) => (e.hash === cur.hash && e.continues?.length) || e.continues?.includes(cur.hash));
+    if (continued) await this.db.putSave({ hash: cur.hash, sectors: [], revision: 0, updatedAt: Date.now(), bankId: null });
     else await this.db.deleteSave(cur.hash);
     this.saveRevisions.delete(cur.hash);
     await this.restartById(cur.id);

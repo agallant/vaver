@@ -850,6 +850,97 @@ describe("Controller: watching a firmware build", () => {
     await playing;
   });
 
+  it("finds the work to continue however many builds failed to start since", async () => {
+    const { app, engine, db } = setup();
+    const build = new Build();
+    const first = await watched(app, engine, build);
+    const voices: Sector[] = [{ at: 0x2000, data: new Uint8Array([6]) }];
+    engine.snapshot = voices;
+    engine.events.saved(first, voices);
+    await until(async () => (await db.getSave(first))?.sectors.length === 1, "the save");
+    for (let i = 1; i <= 20; i++) {
+      build.write(fakePackage(4096 + i * 1024));
+      await app.checkBuild();
+      const failing = app.checkBuild();
+      await nextBoot(engine);
+      engine.boots.splice(0)[0]!.reject(new Error("crashed"));
+      await failing;
+    }
+    expect(app.state.current?.hash).toBe(first);
+    expect(await nextBuild(app, engine, build)).toEqual(voices);
+  });
+
+  it("starts afresh after an erase while a build that failed to start waits", async () => {
+    const { app, engine, db } = setup();
+    const build = new Build();
+    const { second } = await twoBuilds(app, engine, db, build);
+    build.write(fakePackage(12288));
+    await app.checkBuild();
+    const failing = app.checkBuild();
+    await nextBoot(engine);
+    engine.boots.splice(0)[0]!.reject(new Error("crashed"));
+    await failing;
+    expect(app.state.current?.hash).toBe(second);
+    // Erasing the build that plays on leaves a mark, so the one waiting starts afresh too.
+    engine.snapshot = [];
+    const erasing = app.eraseSave();
+    await nextBoot(engine);
+    expect(engine.requests.at(-1)?.sectors).toEqual([]);
+    engine.boots[0]!.resolve("none");
+    await erasing;
+    expect(await db.getSave(second)).toMatchObject({ sectors: [] });
+  });
+
+  it("tries again to remove a replaced build's package when removing it fails", async () => {
+    const { app, engine, db } = setup();
+    const build = new Build();
+    const first = await watched(app, engine, build);
+    vi.spyOn(db, "removePackage").mockRejectedValueOnce(new Error("busy"));
+    const second = await nextBuild(app, engine, build).then(() => app.state.current!.hash);
+    await settle();
+    expect(await db.getPackage(first)).toBeDefined();
+    // The next build clears away both builds before it.
+    build.write(fakePackage(16384));
+    await app.checkBuild();
+    const checking = app.checkBuild();
+    await nextBoot(engine);
+    engine.boots[0]!.resolve("none");
+    await checking;
+    await until(async () => (await db.getPackage(first)) === undefined, "the first package to go");
+    await until(async () => (await db.getPackage(second)) === undefined, "the second package to go");
+  });
+
+  it("keeps the package of a build added back while it is cleared away", async () => {
+    const { app, engine, db } = setup();
+    const build = new Build();
+    const first = await watched(app, engine, build);
+    const firstBytes = build.bytes;
+    // A new build fails to start: the first plays on, so its package stays for now.
+    build.write(fakePackage(8192));
+    await app.checkBuild();
+    const failing = app.checkBuild();
+    await nextBoot(engine);
+    engine.boots.splice(0)[0]!.reject(new Error("crashed"));
+    await failing;
+    // The first build comes back (the same bytes). While it is written to the library, it stops
+    // playing and the watch is stopped, which clears away replaced builds.
+    const addToLibrary = db.addToLibrary.bind(db);
+    vi.spyOn(db, "addToLibrary").mockImplementationOnce(async (...args) => {
+      const writing = addToLibrary(...args);
+      engine.running = engine.booted = null;
+      app.store.set({ current: null });
+      app.stopWatching();
+      return writing;
+    });
+    build.write(firstBytes);
+    await app.checkBuild();
+    await app.checkBuild();
+    await settle();
+    expect(app.state.library.find((e) => e.id === "dev:my-fw")?.hash).toBe(first);
+    await settle();
+    expect(await db.getPackage(first)).toBeDefined();
+  });
+
   it("does not start a build empty when the last build's work cannot be read", async () => {
     const { app, engine, db } = setup();
     const build = new Build();
