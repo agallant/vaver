@@ -27,6 +27,8 @@ export interface SaveRecord {
   sectors: Sector[];
   revision: number;
   updatedAt: number;
+  /** The library bank loaded into this saved patch memory, kept with it; absent if none or unknown. */
+  bankId?: string | null;
 }
 
 const DB_NAME = "vaver";
@@ -200,12 +202,6 @@ export class Db {
     return this.write("kv", key, value);
   }
 
-  async deleteValue(key: string): Promise<void> {
-    const db = await this.open();
-    const tx = db.transaction("kv", "readwrite");
-    tx.objectStore("kv").delete(key);
-    return done(tx);
-  }
 
   /**
    * Replace a value with `change(stored value)`, read and written in one transaction, so a change
@@ -234,21 +230,6 @@ export class Db {
     return next as T;
   }
 
-  /** Delete a value only if it is still `expected`, in one transaction. Says whether it was. */
-  async clearValueIf(key: string, expected: unknown): Promise<boolean> {
-    const db = await this.open();
-    const tx = db.transaction("kv", "readwrite");
-    const store = tx.objectStore("kv");
-    let cleared = false;
-    store.get(key).onsuccess = (e) => {
-      if ((e.target as IDBRequest).result === expected) {
-        store.delete(key);
-        cleared = true;
-      }
-    };
-    await done(tx);
-    return cleared;
-  }
 }
 
 export async function sha256(bytes: Uint8Array): Promise<string> {

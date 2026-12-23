@@ -54,21 +54,11 @@ describe("Db", () => {
       "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
     );
   });
-  it("clears a value only while it is still the one expected", async () => {
-    const db = new Db(new IDBFactory());
-    await db.setValue("k", "a");
-    expect(await db.clearValueIf("k", "b")).toBe(false);
-    expect(await db.getValue("k")).toBe("a");
-    expect(await db.clearValueIf("k", "a")).toBe(true);
-    expect(await db.getValue("k")).toBeUndefined();
-  });
-  it("updates a value from what is stored, and deletes one", async () => {
+  it("updates a value from what is stored", async () => {
     const db = new Db(new IDBFactory());
     expect(await db.updateValue<number[]>("list", (v) => [...(v ?? []), 1])).toEqual([1]);
     expect(await db.updateValue<number[]>("list", (v) => [...(v ?? []), 2])).toEqual([1, 2]);
     await expect(db.updateValue("list", () => { throw new Error("no"); })).rejects.toThrow("no");
     expect(await db.getValue("list")).toEqual([1, 2]);
-    await db.deleteValue("list");
-    expect(await db.getValue("list")).toBeUndefined();
   });
 });
