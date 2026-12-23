@@ -43,5 +43,8 @@ describe("DX7 banks", () => {
     const damaged = bulkDump(bank());
     damaged[6 + 200]! ^= 0x01;
     expect(() => parseBank(damaged)).toThrow(/checksum/);
+    const highBit = bulkDump(bank());
+    highBit[6 + BANK_DATA]! |= 0x80; // the same 7 bits, but not a valid MIDI data byte
+    expect(() => parseBank(highBit)).toThrow(/checksum/);
   });
 });

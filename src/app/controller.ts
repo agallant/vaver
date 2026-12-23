@@ -153,6 +153,8 @@ export class Controller {
    */
   private libraryTurn: Promise<unknown> = Promise.resolve();
   private savedAts = new Map<string, number>();
+  /** Bank loads that ran but are still recorded as pending (by firmware hash): see forgetLoad. */
+  private usedLoads = new Map<string, string>();
   /** The latest change to the bank library: the next waits for it. */
   private bankChanges: Promise<unknown> = Promise.resolve();
   /** Set while an app update is being applied: no firmware starts until the page reloads. */
@@ -546,7 +548,13 @@ export class Controller {
     await sw.wait(this.saveQueue);
     const save = await sw.wait(this.db.getSave(entry.hash).catch(() => undefined));
     const loadedId = (await sw.wait(this.db.getValue<string>(bankKey(entry.hash)).catch(() => undefined))) ?? null;
-    const loadId = (await sw.wait(this.db.getValue<string>(bankLoadKey(entry.hash)).catch(() => undefined))) ?? null;
+    let loadId = (await sw.wait(this.db.getValue<string>(bankLoadKey(entry.hash)).catch(() => undefined))) ?? null;
+    // A load that already ran is not run again over what was saved since, even if it could not
+    // be crossed off before.
+    if (loadId && this.usedLoads.get(entry.hash) === loadId) {
+      await sw.wait(this.forgetLoad(entry.hash, loadId));
+      loadId = null;
+    }
     // A bank is loaded once, over the saved data; from then on the saved data carries it, with
     // any changes the firmware saves to its voices.
     const bank = loadId ? this.state.banks.find((b) => b.id === loadId) : undefined;
@@ -828,6 +836,11 @@ export class Controller {
       this.saveRevisions.set(hash, revision);
       const updatedAt = Date.now();
       try {
+        // Saved data with a bank load still pending would have that bank loaded over it next time.
+        const used = this.usedLoads.get(hash);
+        if (used !== undefined && !(await this.forgetLoad(hash, used))) {
+          throw new Error("the bank loaded earlier could not be crossed off, so it would load again over them");
+        }
         await this.db.putSave({ hash, sectors, revision, updatedAt });
         this.savedAts.set(hash, updatedAt);
         if (this.state.current?.hash === hash) this.store.set({ savedAt: updatedAt });
@@ -951,6 +964,8 @@ export class Controller {
       await this.saveQueue;
       if (this.state.current?.hash === save.hash) this.stopEngine();
       await this.db.putSave({ hash: save.hash, sectors: save.sectors, revision: this.saveRevisions.get(save.hash)!, updatedAt: Date.now() });
+      // Which bank the backup's patch memory holds is not known: show none rather than a wrong one.
+      await this.db.deleteValue(bankKey(save.hash)).catch(() => {});
       await unlocking;
       await this.play(entry);
       this.toast(`Restored ${save.name}.`);
@@ -966,6 +981,8 @@ export class Controller {
     this.stopEngine();
     await this.saveQueue;
     await this.db.deleteSave(cur.hash);
+    // The bank went with the saved data: the firmware starts from its own voices.
+    await this.db.deleteValue(bankKey(cur.hash)).catch(() => {});
     this.saveRevisions.delete(cur.hash);
     await this.restartById(cur.id);
   }
@@ -989,7 +1006,10 @@ export class Controller {
     }
   }
 
-  /** Changes to the bank library take turns, each with the list as the one before left it. */
+  /**
+   * Changes to the bank library take turns. Each changes the list as stored, read and written in
+   * one transaction, so neither a change just before nor one from another tab is lost.
+   */
   private banksTurn<T>(change: () => Promise<T>): Promise<T> {
     const run = this.bankChanges.then(change, change);
     this.bankChanges = run.catch(() => {});
@@ -997,23 +1017,21 @@ export class Controller {
   }
 
   private async storeBank(file: File, id: string, data: Uint8Array, names: string[]): Promise<BankRecord> {
-    const existing = this.state.banks.find((b) => b.id === id);
-    if (existing) {
-      this.toast(`“${existing.name}” is already in the library.`);
-      return existing;
-    }
+    let existing: BankRecord | undefined;
     const bank: BankRecord = { id, name: fileStem(file.name).replace(/\.syx$/i, ""), names, data, addedAt: Date.now() };
-    const banks = [...this.state.banks, bank];
-    await this.db.setValue(BANKS, banks);
+    const banks = await this.db.updateValue<BankRecord[]>(BANKS, (stored = []) => {
+      existing = stored.find((b) => b.id === id);
+      return existing ? stored : [...stored, bank];
+    });
     this.store.set({ banks });
-    return bank;
+    if (existing) this.toast(`“${existing.name}” is already in the library.`);
+    return existing ?? bank;
   }
 
   async removeBank(id: string): Promise<void> {
     try {
       await this.banksTurn(async () => {
-        const banks = this.state.banks.filter((b) => b.id !== id);
-        await this.db.setValue(BANKS, banks);
+        const banks = await this.db.updateValue<BankRecord[]>(BANKS, (stored = []) => stored.filter((b) => b.id !== id));
         this.store.set({ banks, bankId: this.state.bankId === id ? null : this.state.bankId });
       });
     } catch (e) {
@@ -1034,17 +1052,37 @@ export class Controller {
       this.toast(errorText(e), "error");
       return;
     }
+    this.usedLoads.delete(cur.hash); // asked for again: it loads again
+    if (this.state.current?.hash !== cur.hash) {
+      // Another firmware started meanwhile: don't restart it, nor leave the load for later.
+      await this.db.clearValueIf(bankLoadKey(cur.hash), id).catch(() => {});
+      return;
+    }
     await this.restart();
+  }
+
+  /**
+   * Cross off a bank load that has run, unless another has been asked for since. Until that
+   * succeeds the load stays in usedLoads: saves of this firmware try again first, and fail while
+   * it cannot be crossed off; a start in this session does not run it again.
+   */
+  private async forgetLoad(hash: string, id: string): Promise<boolean> {
+    try {
+      await this.db.clearValueIf(bankLoadKey(hash), id);
+      if (this.usedLoads.get(hash) === id) this.usedLoads.delete(hash);
+      return true;
+    } catch {
+      this.usedLoads.set(hash, id);
+      return false;
+    }
   }
 
   /** After a boot that was given a bank to load: say what became of it, and keep it. */
   private async bankLoaded(entry: LibraryEntry, id: string, bank: BankRecord | undefined, syx: SyxResult): Promise<void> {
     // The load is used up. Only this one: a Load tapped meanwhile has named another bank, for the
     // next start. Left in place, it would load the bank again over voices saved since.
-    try {
-      await this.db.clearValueIf(bankLoadKey(entry.hash), id);
-    } catch (e) {
-      this.toast(`${entry.name} started with the bank, but this device could not record that, so it may load it again next time: ${errorText(e)}`, "error");
+    if (!(await this.forgetLoad(entry.hash, id))) {
+      this.toast(`${entry.name} started with the bank, but this device could not record that. Changes are not saved until it can (it tries again with each save).`, "error");
       return;
     }
     if (!bank) return; // removed from the library meanwhile

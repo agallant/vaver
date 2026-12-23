@@ -200,6 +200,40 @@ export class Db {
     return this.write("kv", key, value);
   }
 
+  async deleteValue(key: string): Promise<void> {
+    const db = await this.open();
+    const tx = db.transaction("kv", "readwrite");
+    tx.objectStore("kv").delete(key);
+    return done(tx);
+  }
+
+  /**
+   * Replace a value with `change(stored value)`, read and written in one transaction, so a change
+   * made meanwhile elsewhere (another tab) is never written over. Returns what was stored.
+   */
+  async updateValue<T>(key: string, change: (value: T | undefined) => T): Promise<T> {
+    const db = await this.open();
+    const tx = db.transaction("kv", "readwrite");
+    const store = tx.objectStore("kv");
+    let next: T | undefined;
+    let failure: unknown;
+    store.get(key).onsuccess = (e) => {
+      try {
+        next = change((e.target as IDBRequest).result as T | undefined);
+        store.put(next, key);
+      } catch (err) {
+        failure = err;
+        tx.abort();
+      }
+    };
+    try {
+      await done(tx);
+    } catch (e) {
+      throw failure ?? e;
+    }
+    return next as T;
+  }
+
   /** Delete a value only if it is still `expected`, in one transaction. Says whether it was. */
   async clearValueIf(key: string, expected: unknown): Promise<boolean> {
     const db = await this.open();

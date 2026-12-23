@@ -20,9 +20,9 @@ export function parseBank(file: Uint8Array): Bank {
       && file[4] === 0x20 && file[5] === 0x00 && file[7 + BANK_DATA] === 0xf7;
     if (!framed) throw new Error("This is not a DX7 32-voice bank (.syx).");
     data = file.slice(6, 6 + BANK_DATA);
-    let sum = file[6 + BANK_DATA]!;
+    let sum = 0;
     for (const b of data) sum += b;
-    if ((sum & 0x7f) !== 0 || data.some((b) => b > 0x7f)) {
+    if (file[6 + BANK_DATA] !== (-sum & 0x7f) || data.some((b) => b > 0x7f)) {
       throw new Error("This DX7 bank's checksum does not match its data: the file may be damaged.");
     }
   } else if (file.length === BANK_DATA) {
