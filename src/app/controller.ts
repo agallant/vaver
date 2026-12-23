@@ -20,6 +20,8 @@ import { Store } from "./store";
 
 /** How long after a failed save before a switch a second try leaves the firmware anyway. */
 const UNSAVED_RETRY_MS = 30_000;
+/** How many builds back a new build of a firmware in development looks for saved work. */
+const MAX_CONTINUES = 16;
 export type Sheet = null | "library" | "settings";
 
 export interface Toast {
@@ -667,20 +669,21 @@ export class Controller {
    * The saved work a firmware starts from. A new build of the firmware in development that has
    * none of its own starts from the last build's, read here: after the last build was paused and
    * its final work stored, so nothing it wrote since an earlier save is left behind. It is not
-   * copied: the new build's own saves take over from its first one. Which builds it continues is
-   * kept with its library entry, so it holds across a reload until then. If a save it needs cannot
-   * be read, the build does not start, rather than start without work it has, or write over it.
+   * copied: the new build's own saves take over from its first one. The builds it continues are
+   * kept with its library entry, so this holds across a reload until then, and it is the latest of
+   * them with saved work of any kind (an empty save too: memory as the firmware left it) that it
+   * continues; one that never saved is passed over. If a save it needs cannot be read, the
+   * firmware does not start, rather than start without work it has, or write over it.
    */
   private async startingSave(entry: LibraryEntry): Promise<SaveRecord | undefined> {
-    const from = entry.continues;
-    if (!from?.length) return this.db.getSave(entry.hash).catch(() => undefined);
-    const unreadable = () => new Error(`The saved work for ${entry.name} could not be read, so it was not started. Try again.`);
-    const read = (hash: string) => this.db.getSave(hash).then((v) => v ?? null, () => { throw unreadable(); });
+    const read = (hash: string) => this.db.getSave(hash).catch(() => {
+      throw new Error(`The saved work for ${entry.name} could not be read, so it was not started. Try again.`);
+    });
     const own = await read(entry.hash);
     if (own) return own;
-    for (const hash of from) {
+    for (const hash of entry.continues ?? []) {
       const last = await read(hash);
-      if (last?.sectors.length) return { ...last, hash: entry.hash, revision: 0, updatedAt: 0 };
+      if (last) return last.sectors.length ? { ...last, hash: entry.hash, revision: 0, updatedAt: 0 } : undefined;
     }
     return undefined;
   }
@@ -1046,16 +1049,12 @@ export class Controller {
       hasWork = usedBefore || this.inUse(replaced.hash) || oldSave === undefined || (oldSave?.sectors.length ?? 0) > 0;
       if (meta.source === "dev") {
         // A new build of the firmware being developed replaces the last one, and starts from its
-        // work (see startingSave()), so the last build is not kept as an entry: unless its work
+        // work, or from what it would have started from (see startingSave(), which picks once the
+        // last build has stopped), so the last build is not kept as an entry: unless its work
         // cannot be read, which is kept with it rather than lost, and the new build then does not
-        // start until it can be. A last build with no work of its own yet carries on what it
-        // would have started from. Its package goes once unused.
+        // start until it can be. Its package goes once unused.
         hasWork = oldSave === undefined;
-        // One whose work cannot be read yet is tried first, then what it continues.
-        const before = replaced.continues ?? [];
-        continues = oldSave === undefined ? [replaced.hash, ...before]
-          : oldSave?.sectors.length ? [replaced.hash]
-          : before.length ? before : [replaced.hash];
+        continues = [replaced.hash, ...(replaced.continues ?? [])].slice(0, MAX_CONTINUES);
         if (!hasWork) this.devLeftovers.add(replaced.hash);
       }
     }
@@ -1272,7 +1271,11 @@ export class Controller {
     if (!cur) return;
     this.stopEngine();
     await this.saveQueue;
-    await this.db.deleteSave(cur.hash); // the bank goes with it: it starts from its own voices
+    // The bank goes with it: it starts from its own voices. A build that would start from the last
+    // one's work keeps an empty save instead, so it starts afresh.
+    const entry = this.state.library.find((e) => e.id === cur.id && e.hash === cur.hash);
+    if (entry?.continues?.length) await this.db.putSave({ hash: cur.hash, sectors: [], revision: 0, updatedAt: Date.now(), bankId: null });
+    else await this.db.deleteSave(cur.hash);
     this.saveRevisions.delete(cur.hash);
     await this.restartById(cur.id);
   }

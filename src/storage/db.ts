@@ -22,9 +22,8 @@ export interface LibraryEntry {
   addedAt: number;
   playedAt: number;
   /**
-   * A build of the firmware in development: the packages whose saved work it starts from while it
-   * has none of its own, latest first (the last build's, then what that one would have started
-   * from). The first with saved work is the one.
+   * A build of the firmware in development: the builds before it, latest first, whose saved work
+   * it starts from while it has none of its own. The latest with any saved work is the one.
    */
   continues?: string[];
 }

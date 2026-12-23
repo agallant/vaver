@@ -502,6 +502,20 @@ describe("Controller: files opened with Vaver or shared to it", () => {
   });
 });
 
+describe("Controller: saved work that cannot be read", () => {
+  it("does not start a firmware whose saved work cannot be read", async () => {
+    const { app, engine, db } = setup();
+    await addFirmware(app, db, entry("fw", "h1"));
+    await db.putSave({ hash: "h1", sectors: [{ at: 0x2000, data: new Uint8Array([1]) }], revision: 3, updatedAt: 1 });
+    vi.spyOn(db, "getSave").mockRejectedValue(new Error("unreadable"));
+    await app.play(app.state.library[0]!);
+    expect(engine.requests).toHaveLength(0);
+    expect(app.state.toast?.text).toMatch(/could not be read, so it was not started/);
+    vi.mocked(db.getSave).mockRestore();
+    expect((await db.getSave("h1"))?.revision).toBe(3);
+  });
+});
+
 describe("Controller: watching a firmware build", () => {
   /** A build file whose contents the test changes, as a compiler writing it would. */
   class Build {
@@ -761,6 +775,78 @@ describe("Controller: watching a firmware build", () => {
     await nextBoot(engine);
     expect(engine.requests.at(-1)?.sectors).toEqual(voices);
     engine.boots[0]!.resolve("none");
+    await playing;
+  });
+
+  /** Watch a build with saved work, then let a second build of it start without saving any. */
+  async function twoBuilds(app: Controller, engine: FakeEngine, db: Db, build: Build): Promise<{ first: string; second: string; voices: Sector[] }> {
+    const first = await watched(app, engine, build);
+    const voices: Sector[] = [{ at: 0x2000, data: new Uint8Array([3]) }];
+    engine.snapshot = voices;
+    engine.events.saved(first, voices);
+    await until(async () => (await db.getSave(first))?.sectors.length === 1, "the save");
+    build.write(fakePackage(8192));
+    await app.checkBuild();
+    const checking = app.checkBuild();
+    await nextBoot(engine);
+    engine.boots[0]!.resolve("none");
+    await checking;
+    return { first, second: app.state.current!.hash, voices };
+  }
+
+  /** Write the next build and let it start; the sectors it starts from. */
+  async function nextBuild(app: Controller, engine: FakeEngine, build: Build): Promise<Sector[]> {
+    build.write(fakePackage(12288));
+    await app.checkBuild();
+    const checking = app.checkBuild();
+    await nextBoot(engine);
+    const sectors = engine.requests.at(-1)!.sectors;
+    engine.boots[0]!.resolve("none");
+    await checking;
+    return sectors;
+  }
+
+  it("continues a build whose saved memory is as the firmware left it, not older work", async () => {
+    const { app, engine, db } = setup();
+    const build = new Build();
+    const { second } = await twoBuilds(app, engine, db, build);
+    // The second build saves its memory with nothing changed from the firmware's own.
+    engine.snapshot = [];
+    engine.events.saved(second, []);
+    await until(async () => (await db.getSave(second)) !== undefined, "its empty save");
+    expect(await nextBuild(app, engine, build)).toEqual([]);
+  });
+
+  it("picks the work to continue once the last build is paused, not before", async () => {
+    const { app, engine, db } = setup();
+    const build = new Build();
+    await twoBuilds(app, engine, db, build);
+    // The second build has saved nothing. Its save when the next build arrives fails; the one
+    // when it is paused for the switch holds its latest work.
+    const latest: Sector[] = [{ at: 0x2000, data: new Uint8Array([8]) }];
+    engine.snapshot = latest;
+    vi.spyOn(engine, "saveNow").mockRejectedValueOnce(new Error("Busy."));
+    expect(await nextBuild(app, engine, build)).toEqual(latest);
+  });
+
+  it("starts a build afresh once its saved work is erased, even after a reload", async () => {
+    const { app, engine, db } = setup();
+    const build = new Build();
+    const { second } = await twoBuilds(app, engine, db, build);
+    engine.snapshot = [];
+    const erasing = app.eraseSave();
+    await nextBoot(engine);
+    expect(engine.requests.at(-1)?.sectors).toEqual([]);
+    engine.boots[0]!.resolve("none");
+    await erasing;
+    // Reopened: it does not go back to the first build's work.
+    const again = setup(db);
+    again.app.store.set({ library: await db.library() });
+    const playing = again.app.play(again.app.state.library[0]!);
+    await nextBoot(again.engine);
+    expect(again.engine.requests.at(-1)?.hash).toBe(second);
+    expect(again.engine.requests.at(-1)?.sectors).toEqual([]);
+    again.engine.boots[0]!.resolve("none");
     await playing;
   });
 
