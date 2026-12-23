@@ -6,7 +6,7 @@ export function kindOf(name: string): "firmware" | "bank" {
   return /\.syx$/i.test(name) ? "bank" : "firmware";
 }
 
-/** The first https link in shared text, if any. */
+/** The first https link in prose (a message, a title), without the punctuation around it. */
 export function linkIn(text: string): string | null {
   const match = /https:\/\/[^\s<>"']+/i.exec(text);
   if (!match) return null;
@@ -17,24 +17,41 @@ export function linkIn(text: string): string | null {
   }
 }
 
-/** Take what was shared to this copy of the app, leaving nothing behind. */
-export async function takeShared(base: string): Promise<{ files: File[]; link: string | null }> {
-  const scope = new URL(base, location.href).href;
-  const name = `vaver-shared:${scope}`;
-  const files: File[] = [];
-  let link: string | null = null;
-  if (typeof caches === "undefined" || !(await caches.has(name))) return { files, link };
-  const cache = await caches.open(name);
-  for (const request of await cache.keys()) {
-    const response = await cache.match(request);
-    if (!response) continue;
-    if (request.url.endsWith("/shared/text")) {
-      link = linkIn(await response.text());
-    } else {
-      const fileName = decodeURIComponent(response.headers.get("x-name") ?? "shared.fwsc");
-      files.push(new File([await response.blob()], fileName));
+/** The link a share carries: its url field exactly as shared, else the first one in its text. */
+export function sharedLink(fields: { url?: string; text?: string; title?: string }): string | null {
+  const url = fields.url?.trim();
+  if (url) {
+    try {
+      const parsed = new URL(url);
+      if (parsed.protocol === "https:") return parsed.href;
+    } catch {
+      // Not a link of its own: look in the text.
     }
   }
-  await caches.delete(name);
-  return { files, link };
+  return linkIn([fields.text, fields.title, url].filter(Boolean).join(" "));
+}
+
+/** Take the share with this id, removing only it (another may be arriving meanwhile). */
+export async function takeShared(base: string, id: string): Promise<{ files: File[]; link: string | null }> {
+  const scope = new URL(base, location.href).href;
+  const files: File[] = [];
+  const fields: Record<string, string> = {};
+  if (typeof caches === "undefined" || !/^[\w-]+$/.test(id)) return { files, link: null };
+  const cache = await caches.open(`vaver-shared:${scope}`);
+  const prefix = new URL(`shared/${id}/`, scope).href;
+  const keys = (await cache.keys()).filter((k) => k.url.startsWith(prefix));
+  keys.sort((a, b) => a.url.localeCompare(b.url, undefined, { numeric: true }));
+  for (const request of keys) {
+    const response = await cache.match(request);
+    if (!response) continue;
+    const name = request.url.slice(prefix.length);
+    if (name.startsWith("file-")) {
+      const fileName = decodeURIComponent(response.headers.get("x-name") ?? "shared.fwsc");
+      files.push(new File([await response.blob()], fileName));
+    } else {
+      fields[name] = await response.text();
+    }
+  }
+  for (const request of keys) await cache.delete(request);
+  return { files, link: sharedLink(fields) };
 }

@@ -12,9 +12,15 @@ const ready = app.init();
 window.launchQueue?.setConsumer((params) => {
   if (!params.files.length) return;
   void ready
-    .then(() => Promise.all(params.files.map((handle) => handle.getFile())))
-    .then((files) => app.receive(files))
-    .catch(() => app.toast("The file could not be opened.", "error"));
+    .then(() => Promise.allSettled(params.files.map((handle) => handle.getFile())))
+    .then((results) => {
+      // Each file on its own: one that can't be read doesn't hold back the others.
+      const files = results.flatMap((r) => (r.status === "fulfilled" ? [r.value] : []));
+      const failed = results.flatMap((r, i) =>
+        r.status === "rejected" ? [`${params.files[i]!.name}: it could not be read`] : []);
+      return app.receive(files, null, failed);
+    })
+    .catch(() => app.toast("The files could not be opened.", "error"));
 });
 
 // Updates: take a new version at once while nothing is playing; otherwise offer a reload, so a

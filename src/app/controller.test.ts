@@ -98,9 +98,12 @@ function notice(app: Controller, text: RegExp): Promise<void> {
   return until(() => text.test(app.state.toast?.text ?? ""), `a notice like ${text}`);
 }
 
-/** Wait until the saved data names this bank (or none). */
-function savedBank(db: Db, hash: string, bankId: string | null): Promise<void> {
-  return until(async () => ((await db.getSave(hash))?.bankId ?? null) === bankId, "the saved bank");
+/** Wait until the saved data names this bank (or none), in a save newer than revision `after`. */
+function savedBank(db: Db, hash: string, bankId: string | null, after = -1): Promise<void> {
+  return until(async () => {
+    const save = await db.getSave(hash);
+    return (save?.revision ?? 0) > after && (save?.bankId ?? null) === bankId;
+  }, "the saved bank");
 }
 
 /**
@@ -272,9 +275,10 @@ describe("Controller: DX7 banks", () => {
     engine.boots[0]!.resolve("none");
     await switching;
     vi.mocked(db.getSave).mockRestore();
-    // The session that ran on keeps its bank for what it saves.
+    // The session that ran on keeps its bank for what it saves (checked in that new save).
+    const before = (await db.getSave(fw.hash))?.revision ?? 0;
     engine.events.saved(fw.hash, []);
-    await savedBank(db, fw.hash, bank!.id);
+    await savedBank(db, fw.hash, bank!.id, before);
   });
 
   it("says so when the bank asked for was removed before the restart used it", async () => {
@@ -400,10 +404,12 @@ describe("Controller: files opened with Vaver or shared to it", () => {
     engine.boots[0]!.resolve("none");
     await playing;
 
-    await app.receive([fwFile()]);
+    await app.receive([fwFile(), bankFile()]);
     expect(app.state.current?.name).toBe("other");
     expect(app.state.pending).toBeNull();
     expect(app.state.toast?.action?.label).toBe("Play");
+    // The bank that came with it is mentioned too.
+    expect(app.state.toast?.text).toMatch(/mine is in your library\. The bank is in your bank library\./);
   });
 
   it("adds a bank to the bank library and shows it", async () => {
@@ -415,9 +421,20 @@ describe("Controller: files opened with Vaver or shared to it", () => {
 
   it("says which file is not a firmware, and keeps the rest", async () => {
     const { app } = setup();
-    await app.receive([new File([new Uint8Array(10)], "notes.txt"), bankFile()]);
+    await app.receive([new File([new Uint8Array(10)], "notes.txt"), bankFile(), new File([new Uint8Array(8)], "bad.syx")]);
     expect(app.state.banks).toHaveLength(1);
     expect(app.state.library).toHaveLength(0);
+    // The final notice names every file that was not added, banks included.
+    expect(app.state.toast?.tone).toBe("error");
+    expect(app.state.toast?.text).toMatch(/The bank is in your bank library\. Not added: notes\.txt: .+; bad\.syx: /);
+  });
+
+  it("offers the shared link when none of the files could be added", async () => {
+    vi.stubGlobal("location", new URL("https://vaver.test/"));
+    const { app } = setup();
+    await app.receive([new File([new Uint8Array(10)], "page.html")], "https://example.com/fw.fwsc", ["gone.fwsc: it could not be read"]);
+    expect(app.state.toast?.action?.label).toBe("Open");
+    expect(app.state.toast?.text).toMatch(/Not added: gone\.fwsc: it could not be read; page\.html: .+ Tap "Open"/);
   });
 
   it("offers to download a shared link", async () => {
