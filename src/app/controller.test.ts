@@ -493,3 +493,78 @@ describe("Controller: files opened with Vaver or shared to it", () => {
     expect(app.state.sheet).toBe("library");
   });
 });
+
+describe("Controller: watching a firmware build", () => {
+  /** A build file whose contents the test changes, as a compiler writing it would. */
+  class Build {
+    readonly name = "my-fw.fwsc";
+    bytes = fakePackage(4096);
+    modified = 1;
+    fail: Error | null = null;
+    write(bytes: Uint8Array): void {
+      this.bytes = bytes;
+      this.modified++;
+    }
+    getFile(): Promise<File> {
+      if (this.fail) return Promise.reject(this.fail);
+      return Promise.resolve(new File([this.bytes as Uint8Array<ArrayBuffer>], this.name, { lastModified: this.modified }));
+    }
+  }
+
+  it("plays each new build in place of the last, starting from its saved work", async () => {
+    const { app, engine, db } = setup();
+    const build = new Build();
+    const watching = app.watchBuild(build);
+    await nextBoot(engine);
+    engine.boots[0]!.resolve("none");
+    await watching;
+    expect(app.state.watching).toBe("my-fw.fwsc");
+    expect(app.state.current?.name).toBe("my-fw");
+    const first = app.state.current!.hash;
+
+    // The firmware saves some work.
+    const voices: Sector[] = [{ at: 0x2000, data: new Uint8Array([1, 2, 3]) }];
+    engine.snapshot = voices;
+    engine.events.saved(first, voices);
+    await until(async () => (await db.getSave(first))?.sectors.length === 1, "the save");
+
+    // Unchanged: nothing restarts.
+    const requests = engine.requests.length;
+    await app.checkBuild();
+    await settle();
+    expect(engine.requests.length).toBe(requests);
+
+    // Half written: not a whole package yet, so nothing restarts either.
+    build.write(new Uint8Array(100));
+    await app.checkBuild();
+    await settle();
+    expect(engine.requests.length).toBe(requests);
+
+    // A new build starts in its place, from the last build's saved work.
+    build.write(fakePackage(8192));
+    const checking = app.checkBuild();
+    await nextBoot(engine);
+    expect(engine.requests.at(-1)?.sectors).toEqual(voices);
+    engine.boots[0]!.resolve("none");
+    await checking;
+    expect(app.state.current?.hash).not.toBe(first);
+    // One entry for the build, and the last build is not kept as one of its own.
+    expect(app.state.library.map((e) => [e.id, e.source])).toEqual([["dev:my-fw", "dev"]]);
+    expect(app.state.toast?.text).toMatch(/Playing the build of/);
+    app.stopWatching();
+  });
+
+  it("stops watching a build it can no longer read", async () => {
+    const { app, engine } = setup();
+    const build = new Build();
+    const watching = app.watchBuild(build);
+    await nextBoot(engine);
+    engine.boots[0]!.resolve("none");
+    await watching;
+
+    build.fail = new Error("The file was moved.");
+    await app.checkBuild();
+    expect(app.state.watching).toBeNull();
+    expect(app.state.toast?.text).toMatch(/Stopped watching my-fw.fwsc/);
+  });
+});

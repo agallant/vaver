@@ -87,7 +87,18 @@ export interface AppState {
   banks: BankRecord[];
   /** The bank last loaded into the current firmware's patch memory, if any. */
   bankId: string | null;
+  /** The build file being watched for changes (firmware development), if any. */
+  watching: string | null;
 }
+
+/** A firmware build on disk, read again whenever it changes (File System Access API). */
+export interface BuildFile {
+  readonly name: string;
+  getFile(): Promise<File>;
+}
+
+/** How often a watched build is looked at, while Vaver is in view. */
+const WATCH_MS = 1000;
 
 interface Switch {
   /** Throws BootCancelled once the switch has been overtaken. */
@@ -192,6 +203,7 @@ export class Controller {
       unsharedRecording: null,
       banks: [],
       bankId: null,
+      watching: null,
     });
     this.engine = (deps.engine ?? ((events) => new Engine(events)))({
       state: (engine, detail) => this.store.set({ engine, engineDetail: detail ?? "" }),
@@ -744,6 +756,82 @@ export class Controller {
     }
   }
 
+  // ------------------------------------------------------------------ firmware development
+
+  private watch: { file: BuildFile; modified: number; size: number; timer: ReturnType<typeof setInterval> } | null = null;
+  private checkingBuild: Promise<void> | null = null;
+
+  /**
+   * Play a build from disk and play it again each time the file changes, for firmware
+   * development. Call from a gesture (it unlocks sound). The build keeps one library entry, and
+   * each new build starts from the last one's saved work.
+   */
+  async watchBuild(file: BuildFile): Promise<void> {
+    this.stopWatching();
+    const unlocking = this.engine.unlock().catch(() => {});
+    const timer = setInterval(() => void this.checkBuild(), WATCH_MS);
+    this.watch = { file, modified: -1, size: -1, timer };
+    this.store.set({ watching: file.name });
+    await unlocking;
+    await this.checkBuild();
+  }
+
+  stopWatching(): void {
+    if (!this.watch) return;
+    clearInterval(this.watch.timer);
+    this.watch = null;
+    this.store.set({ watching: null });
+  }
+
+  /** Look at the watched build; if it changed and is a whole package, play it. */
+  checkBuild(): Promise<void> {
+    if (this.checkingBuild) return this.checkingBuild;
+    this.checkingBuild = this.readBuild().finally(() => (this.checkingBuild = null));
+    return this.checkingBuild;
+  }
+
+  private async readBuild(): Promise<void> {
+    const watch = this.watch;
+    if (!watch || (typeof document !== "undefined" && document.visibilityState === "hidden")) return;
+    let file: File;
+    try {
+      file = await watch.file.getFile();
+    } catch (e) {
+      // Moved, deleted or no longer allowed: stop rather than fail every second.
+      if (this.watch === watch) this.stopWatching();
+      this.toast(`Stopped watching ${watch.file.name}: ${errorText(e)}`, "error");
+      return;
+    }
+    if (file.lastModified === watch.modified && file.size === watch.size) return;
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    // A build still being written is not a whole package yet: look again at the next change.
+    const check = checkPackage(bytes);
+    if (!check.ok) {
+      if (watch.modified < 0) this.toast(`${file.name}: ${check.reason}`, "error");
+      watch.modified = file.lastModified;
+      watch.size = file.size;
+      return;
+    }
+    watch.modified = file.lastModified;
+    watch.size = file.size;
+    if (this.watch !== watch) return;
+    const before = this.state.library.find((e) => e.id === `dev:${fileStem(file.name)}`);
+    if (before?.hash === (await sha256(bytes)) && this.state.current?.hash === before.hash) return;
+    try {
+      const entry = await this.add(bytes, { source: "dev", name: fileStem(file.name), version: "", author: "" });
+      if (this.watch !== watch) return;
+      await this.play(entry);
+      const at = new Date(file.lastModified).toLocaleTimeString();
+      this.toast(`Playing the build of ${at}.`);
+      // The last build's package, once nothing uses it.
+      if (before && before.hash !== entry.hash && !this.inUse(before.hash) && !this.state.library.some((e) => e.hash === before.hash)) {
+        await this.db.removePackage(before.hash).catch(() => {});
+      }
+    } catch (e) {
+      this.toast(errorText(e), "error");
+    }
+  }
+
   /** Offer to load the firmware at a link: the download waits for a tap, which also unlocks sound. */
   private offerLink(url: string, lead = ""): void {
     this.store.set({ sheet: "library" });
@@ -835,7 +923,10 @@ export class Controller {
     hash: string,
     meta: { source: Source; name: string; version: string; author: string; catalogId?: string; url?: string },
   ): Promise<LibraryEntry> {
-    const id = meta.catalogId ? `catalog:${meta.catalogId}` : `${meta.source}:${hash.slice(0, 16)}`;
+    // A watched build keeps one entry, whatever its contents, so each new build replaces it.
+    const id = meta.catalogId
+      ? `catalog:${meta.catalogId}`
+      : meta.source === "dev" ? `dev:${meta.name}` : `${meta.source}:${hash.slice(0, 16)}`;
     const previous = this.state.library.find((e) => e.id === id);
     const entry: LibraryEntry = {
       id,
@@ -867,6 +958,15 @@ export class Controller {
       // Checked before and after the waits: a play of the old version may have started meanwhile,
       // and one of another firmware may have started and then failed back to it.
       hasWork = usedBefore || this.inUse(replaced.hash) || oldSave === undefined || (oldSave?.sectors.length ?? 0) > 0;
+      if (meta.source === "dev") {
+        // A new build of the firmware being developed starts from the last build's saved work
+        // (unless it has some of its own), and the last build is not kept as an entry.
+        hasWork = false;
+        const own = await this.db.getSave(hash).catch(() => undefined);
+        if (oldSave?.sectors.length && !own) {
+          await this.db.putSave({ ...oldSave, hash, revision: 0, updatedAt: Date.now() });
+        }
+      }
     }
     // Plays wait for their turn until this is done, so the old version is in use now only if it
     // was before: kept in the same transaction as its replacement, or not at all.

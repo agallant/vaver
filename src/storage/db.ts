@@ -5,7 +5,8 @@
 //   kv        small values (the last Hub catalog read)
 import type { Sector } from "./flash";
 
-export type Source = "catalog" | "file" | "url";
+/** Where a firmware came from; "dev" is a build being watched on disk, one entry per file. */
+export type Source = "catalog" | "file" | "url" | "dev";
 
 export interface LibraryEntry {
   id: string;
