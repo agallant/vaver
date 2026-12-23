@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "preact/hooks";
 import { CLOCKS } from "../engine/protocol";
 import { KEYBOARD_HELP } from "../input/keyboard";
 import type { Controller } from "./controller";
+import { Icon } from "./icons";
 import { formatSize } from "./Library";
 import type { Latency } from "./settings";
 import { useStore } from "./store";
@@ -134,6 +135,8 @@ export function Settings({ app }: { app: Controller }) {
         <p class="hint">A new buffer size applies when Vaver next opens.</p>
       </section>
 
+      <BankSettings app={app} />
+
       <MidiSettings app={app} />
 
       <section aria-labelledby="s-display">
@@ -255,6 +258,92 @@ function MidiSettings({ app }: { app: Controller }) {
       {settings.midiInput && !app.midi.granted && (
         <button type="button" class="button ghost" onClick={() => void app.connectMidi(true)}>Connect MIDI</button>
       )}
+    </section>
+  );
+}
+
+function BankSettings({ app }: { app: Controller }) {
+  const banks = useStore(app.store, (s) => s.banks);
+  const bankId = useStore(app.store, (s) => s.bankId);
+  const current = useStore(app.store, (s) => s.current);
+  const [open, setOpen] = useState<string | null>(null);
+  const [confirm, setConfirm] = useState<string | null>(null);
+  // Only M-VAVE's own firmware is known to keep DX7 voices in the package's patch area; in
+  // another firmware the same flash may hold its own saved work.
+  const stock = current !== null && /^catalog:mvave/.test(current.id);
+  const input = useRef<HTMLInputElement>(null);
+  return (
+    <section aria-labelledby="s-banks">
+      <h3 id="s-banks">DX7 banks</h3>
+      <p class="hint">
+        Firmwares with DX7-style voices (M-VAVE's own) can load a 32-voice bank from a .syx file into their patch
+        memory, in place of the voices there. It stays in the firmware's saved data until you load another. Banks you
+        add stay in this library.
+      </p>
+      {banks.length > 0 && (
+        <ul class="banks">
+          {banks.map((b) => (
+            <li key={b.id} class={b.id === bankId ? "current" : ""}>
+              <div class="bank-row">
+                <button type="button" class="link-button bank-name" aria-expanded={open === b.id} onClick={() => setOpen(open === b.id ? null : b.id)}>
+                  {b.name}
+                </button>
+                {current && (
+                  <button
+                    type="button"
+                    class={b.id === bankId ? "button ghost" : "button"}
+                    aria-label={`${b.id === bankId ? "Load again" : "Load"} ${b.name} into ${current.name}`}
+                    onClick={() => setConfirm(b.id)}
+                  >
+                    {b.id === bankId ? "Load again" : "Load"}
+                  </button>
+                )}
+                <button type="button" class="icon-button" aria-label={`Download ${b.name}`} onClick={() => app.exportBank(b)}>
+                  <Icon name="download" size={18} />
+                </button>
+                <button type="button" class="icon-button" aria-label={`Remove ${b.name}`} onClick={() => void app.removeBank(b.id)}>
+                  <Icon name="trash" size={18} />
+                </button>
+              </div>
+              {confirm === b.id && current && (
+                <div class="note warn bank-confirm" role="alert">
+                  <p>
+                    {stock
+                      ? `Loading “${b.name}” restarts ${current.name} with these 32 voices in place of the ones in its patch memory, changes you saved to them included.`
+                      : `Only M-VAVE's own firmware is known to use DX7 banks. Loading one into ${current.name} writes its patch area and may overwrite what it has saved. Export a backup first.`}
+                  </p>
+                  <div class="row">
+                    <button type="button" class={stock ? "button" : "button danger"} onClick={() => { setConfirm(null); void app.useBank(b.id); }}>
+                      {stock ? "Load" : "Load anyway"}
+                    </button>
+                    <button type="button" class="button ghost" onClick={() => setConfirm(null)}>Cancel</button>
+                  </div>
+                </div>
+              )}
+              {open === b.id && (
+                <ol class="voices">
+                  {b.names.map((n, i) => <li key={i}>{n}</li>)}
+                </ol>
+              )}
+            </li>
+          ))}
+        </ul>
+      )}
+      <div class="row">
+        <button type="button" class="button ghost" onClick={() => input.current?.click()}>Add a .syx bank</button>
+        <input
+          ref={input}
+          type="file"
+          class="visually-hidden"
+          tabIndex={-1}
+          aria-hidden="true"
+          onChange={(e) => {
+            const f = e.currentTarget.files?.[0];
+            e.currentTarget.value = "";
+            if (f) void app.addBank(f);
+          }}
+        />
+      </div>
     </section>
   );
 }

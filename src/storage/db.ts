@@ -27,6 +27,8 @@ export interface SaveRecord {
   sectors: Sector[];
   revision: number;
   updatedAt: number;
+  /** The library bank loaded into this saved patch memory, kept with it; absent if none or unknown. */
+  bankId?: string | null;
 }
 
 const DB_NAME = "vaver";
@@ -199,6 +201,35 @@ export class Db {
   setValue(key: string, value: unknown): Promise<void> {
     return this.write("kv", key, value);
   }
+
+
+  /**
+   * Replace a value with `change(stored value)`, read and written in one transaction, so a change
+   * made meanwhile elsewhere (another tab) is never written over. Returns what was stored.
+   */
+  async updateValue<T>(key: string, change: (value: T | undefined) => T): Promise<T> {
+    const db = await this.open();
+    const tx = db.transaction("kv", "readwrite");
+    const store = tx.objectStore("kv");
+    let next: T | undefined;
+    let failure: unknown;
+    store.get(key).onsuccess = (e) => {
+      try {
+        next = change((e.target as IDBRequest).result as T | undefined);
+        store.put(next, key);
+      } catch (err) {
+        failure = err;
+        tx.abort();
+      }
+    };
+    try {
+      await done(tx);
+    } catch (e) {
+      throw failure ?? e;
+    }
+    return next as T;
+  }
+
 }
 
 export async function sha256(bytes: Uint8Array): Promise<string> {

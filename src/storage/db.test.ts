@@ -54,4 +54,11 @@ describe("Db", () => {
       "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
     );
   });
+  it("updates a value from what is stored", async () => {
+    const db = new Db(new IDBFactory());
+    expect(await db.updateValue<number[]>("list", (v) => [...(v ?? []), 1])).toEqual([1]);
+    expect(await db.updateValue<number[]>("list", (v) => [...(v ?? []), 2])).toEqual([1, 2]);
+    await expect(db.updateValue("list", () => { throw new Error("no"); })).rejects.toThrow("no");
+    expect(await db.getValue("list")).toEqual([1, 2]);
+  });
 });

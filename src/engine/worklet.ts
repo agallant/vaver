@@ -4,7 +4,7 @@
 //
 // Adapted from fm1-emu's web/worklet.js (MIT, Copyright (c) 2026 Joakim Eriksson):
 // https://github.com/joakimeriksson/fm1-emu
-import type { FromWorklet, JitStats, ToWorklet } from "./protocol";
+import type { FromWorklet, JitStats, SyxResult, ToWorklet } from "./protocol";
 
 // The AudioWorklet global scope, which TypeScript's DOM library does not describe.
 declare const sampleRate: number;
@@ -257,8 +257,12 @@ class Fm1Processor extends Processor {
     if (m.sectors?.byteLength && x.fm1_flash_restore(copy(m.sectors), m.sectors.byteLength) !== 0) {
       throw new Error("The saved data for this firmware could not be restored.");
     }
-    if (m.syx?.byteLength && x.fm1_load_syx(copy(m.syx), m.syx.byteLength) === 1) {
-      throw new Error("This firmware cannot load that DX7 bank.");
+    let syx: SyxResult = "none";
+    if (m.syx?.byteLength) {
+      // 0 loaded, 1 not a bank it can use, 2 this firmware has no DX7 patch memory.
+      const result = x.fm1_load_syx(copy(m.syx), m.syx.byteLength);
+      if (result === 1) throw new Error("This firmware cannot load that DX7 bank.");
+      syx = result === 2 ? "unsupported" : "loaded";
     }
     this.previous = this.x ? {
       x: this.x, seq: this.seq, mhz: this.mhz, jit: this.jit, budget: this.budget, playing: this.playing,
@@ -285,7 +289,7 @@ class Fm1Processor extends Processor {
     const len = x.fm1_flash_len();
     const base = new Uint8Array(x.memory.buffer, x.fm1_flash_base(), len).slice();
     const flash = new Uint8Array(x.memory.buffer, x.fm1_flash(), len).slice();
-    this.post({ type: "booted", seq: m.seq, base, flash }, [base.buffer, flash.buffer]);
+    this.post({ type: "booted", seq: m.seq, base, flash, syx }, [base.buffer, flash.buffer]);
   }
 
   /** Give up the firmware booted last for the one it replaced (or none), and say so. */

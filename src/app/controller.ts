@@ -1,12 +1,14 @@
 // What the app does, apart from how it looks: the firmware library, booting, saving, and the
 // state the screens draw.
 import { BootCancelled, Engine, type EngineState, type EngineStats } from "../engine/engine";
+import type { SyxResult } from "../engine/protocol";
 import {
   fetchHubCatalog, loadBundledCatalog, mergeHub, minMhzFor,
   type Catalog, type CatalogEntry,
 } from "../firmware/catalog";
 import { fetchPackage, fetchUrl } from "../firmware/fetch";
 import { checkPackage, fileStem } from "../firmware/fwsc";
+import { bulkDump, parseBank } from "../firmware/syx";
 import { MidiIn } from "../input/midi";
 import { Db, sha256, type LibraryEntry, type Source } from "../storage/db";
 import { exportSave, parseSave, type Sector } from "../storage/flash";
@@ -37,6 +39,16 @@ export interface Current {
   version: string;
   hash: string;
   mhz: number;
+}
+
+/** A DX7 bank kept in the patch library. */
+export interface BankRecord {
+  id: string;
+  name: string;
+  names: string[];
+  /** The 4096 bytes of voice data. */
+  data: Uint8Array;
+  addedAt: number;
 }
 
 export interface AppState {
@@ -70,6 +82,10 @@ export interface AppState {
    * them. It stays until shared, so a toast that replaces the offer does not lose it.
    */
   unsharedRecording: File | null;
+  /** DX7 banks in the patch library. */
+  banks: BankRecord[];
+  /** The bank last loaded into the current firmware's patch memory, if any. */
+  bankId: string | null;
 }
 
 interface Switch {
@@ -84,6 +100,8 @@ interface Switch {
 const HUB_CACHE = "hub-catalog";
 /** How long a taken update has to reload the page before the paused firmware plays on. */
 const UPDATE_RELOAD_MS = 10000;
+const BANKS = "banks";
+/** The bank last loaded into a firmware's patch memory (it stays there, in the firmware's saved data). */
 
 /** A replaced version kept as a library entry of its own, to play or export its saved work. */
 function oldVersionEntry(replaced: LibraryEntry): LibraryEntry {
@@ -132,6 +150,14 @@ export class Controller {
    */
   private libraryTurn: Promise<unknown> = Promise.resolve();
   private savedAts = new Map<string, number>();
+  /** A bank to load at the next start of this firmware: set by useBank, used up by that start. */
+  private bankRequest: { hash: string; id: string } | null = null;
+  /** The bank in each firmware's patch memory as it runs now, saved with its data (persist). */
+  private saveBanks = new Map<string, string | null>();
+  /** The start that last set a firmware's entry in saveBanks, so a cancelled one undoes only its own. */
+  private saveBankOwners = new Map<string, object>();
+  /** The latest change to the bank library: the next waits for it. */
+  private bankChanges: Promise<unknown> = Promise.resolve();
   /** Set while an app update is being applied: no firmware starts until the page reloads. */
   private updating = false;
 
@@ -157,6 +183,8 @@ export class Controller {
       recordingSince: 0,
       recordingStopping: false,
       unsharedRecording: null,
+      banks: [],
+      bankId: null,
     });
     this.engine = new Engine({
       state: (engine, detail) => this.store.set({ engine, engineDetail: detail ?? "" }),
@@ -190,7 +218,8 @@ export class Controller {
       }),
       this.loadCatalog(),
     ]);
-    this.store.set({ library: sortLibrary(library) });
+    const banks = await this.db.getValue<BankRecord[]>(BANKS).catch(() => undefined);
+    this.store.set({ library: sortLibrary(library), banks: banks ?? [] });
     const params = new URLSearchParams(location.search);
     const fw = params.get("fw");
     const pkg = params.get("package");
@@ -519,6 +548,7 @@ export class Controller {
     }
     await sw.wait(this.saveQueue);
     const save = await sw.wait(this.db.getSave(entry.hash).catch(() => undefined));
+    const loadedId = save?.bankId ?? null;
     const catalogEntry = entry.catalogId ? this.catalogEntry(entry.catalogId) : undefined;
     const mhz = Math.max(this.state.settings.mhz, minMhzFor(catalogEntry, entry.hash));
     this.saveRevisions.set(entry.hash, save?.revision ?? 0);
@@ -535,9 +565,42 @@ export class Controller {
     this.savedAts.set(entry.hash, save?.updatedAt ?? 0);
     if (this.state.current) this.started.set(startedKey(entry.hash, this.state.current.mhz), this.state.current);
     // A newer switch settles this one at once, even while the worklet is still booting it.
-    const booting = this.engine.boot({ hash: entry.hash, name: entry.name, bytes, sectors: save?.sectors ?? [], mhz });
+    // A bank is loaded once, over the saved data; from then on the saved data carries it, with
+    // any changes the firmware saves to its voices. The request is used up by this start.
+    const request = this.bankRequest?.hash === entry.hash ? this.bankRequest : null;
+    if (request) this.bankRequest = null;
+    // From the library as stored: another tab may have removed the bank since this one listed it.
+    const stored = request ? await sw.wait(this.db.getValue<BankRecord[]>(BANKS).catch(() => undefined)) : undefined;
+    if (stored) this.store.set({ banks: stored });
+    const bank = request ? (stored ?? this.state.banks).find((b) => b.id === request.id) : undefined;
+    // Kept from its saved data, for the saves it makes from its first one on. A start that is
+    // cancelled leaves the session it would have replaced (perhaps of this same firmware) running,
+    // so that one's bank is put back.
+    const hadBank = this.saveBanks.has(entry.hash);
+    const previousBank = this.saveBanks.get(entry.hash);
+    const owner = {};
+    this.saveBankOwners.set(entry.hash, owner);
+    this.saveBanks.set(entry.hash, loadedId);
+    const booting = this.engine.boot({
+      hash: entry.hash, name: entry.name, bytes, sectors: save?.sectors ?? [], mhz, syx: bank ? bulkDump(bank.data) : null,
+    });
     booting.catch(() => {});
-    await sw.wait(booting);
+    let syx: SyxResult;
+    try {
+      syx = await sw.wait(booting);
+    } catch (e) {
+      // Unless a newer start of this firmware has set its own since.
+      if (this.saveBankOwners.get(entry.hash) === owner) {
+        this.saveBankOwners.delete(entry.hash);
+        if (hadBank) this.saveBanks.set(entry.hash, previousBank ?? null);
+        else this.saveBanks.delete(entry.hash);
+      }
+      throw e;
+    }
+    // Shown only once this firmware runs: a switch that falls back keeps the one from before.
+    this.store.set({ bankId: loadedId });
+    if (bank) await this.bankLoaded(entry, bank, syx);
+    else if (request) this.toast(`The bank was removed from the library, so ${entry.name} started without it.`);
     if (this.state.settings.midiInput) void this.connectMidi(false);
     // Only on the entry as it still is: one removed or replaced by a newer version meanwhile is
     // left as it is (a replacement keeps this version as an entry of its own).
@@ -792,7 +855,7 @@ export class Controller {
       this.saveRevisions.set(hash, revision);
       const updatedAt = Date.now();
       try {
-        await this.db.putSave({ hash, sectors, revision, updatedAt });
+        await this.db.putSave({ hash, sectors, revision, updatedAt, bankId: this.saveBanks.get(hash) ?? null });
         this.savedAts.set(hash, updatedAt);
         if (this.state.current?.hash === hash) this.store.set({ savedAt: updatedAt });
         return true;
@@ -914,6 +977,7 @@ export class Controller {
       this.saveRevisions.set(save.hash, (this.saveRevisions.get(save.hash) ?? 0) + 1);
       await this.saveQueue;
       if (this.state.current?.hash === save.hash) this.stopEngine();
+      // Which bank the backup's patch memory holds is not known: none is shown rather than a wrong one.
       await this.db.putSave({ hash: save.hash, sectors: save.sectors, revision: this.saveRevisions.get(save.hash)!, updatedAt: Date.now() });
       await unlocking;
       await this.play(entry);
@@ -929,7 +993,7 @@ export class Controller {
     if (!cur) return;
     this.stopEngine();
     await this.saveQueue;
-    await this.db.deleteSave(cur.hash);
+    await this.db.deleteSave(cur.hash); // the bank goes with it: it starts from its own voices
     this.saveRevisions.delete(cur.hash);
     await this.restartById(cur.id);
   }
@@ -937,6 +1001,98 @@ export class Controller {
   private async restartById(id: string): Promise<void> {
     const entry = this.state.library.find((e) => e.id === id);
     if (entry) await this.play(entry);
+  }
+
+  // ------------------------------------------------------------------ DX7 banks
+
+  /** Add a .syx bank to the patch library. */
+  async addBank(file: File): Promise<BankRecord | null> {
+    try {
+      const { data, names } = parseBank(new Uint8Array(await file.arrayBuffer()));
+      const id = (await sha256(data)).slice(0, 16);
+      return await this.banksTurn(() => this.storeBank(file, id, data, names));
+    } catch (e) {
+      this.toast(errorText(e), "error");
+      return null;
+    }
+  }
+
+  /**
+   * Changes to the bank library take turns. Each changes the list as stored, read and written in
+   * one transaction, so neither a change just before nor one from another tab is lost.
+   */
+  private banksTurn<T>(change: () => Promise<T>): Promise<T> {
+    const run = this.bankChanges.then(change, change);
+    this.bankChanges = run.catch(() => {});
+    return run;
+  }
+
+  private async storeBank(file: File, id: string, data: Uint8Array, names: string[]): Promise<BankRecord> {
+    let existing: BankRecord | undefined;
+    const bank: BankRecord = { id, name: fileStem(file.name).replace(/\.syx$/i, ""), names, data, addedAt: Date.now() };
+    const banks = await this.db.updateValue<BankRecord[]>(BANKS, (stored = []) => {
+      existing = stored.find((b) => b.id === id);
+      return existing ? stored : [...stored, bank];
+    });
+    this.store.set({ banks });
+    if (existing) this.toast(`“${existing.name}” is already in the library.`);
+    return existing ?? bank;
+  }
+
+  async removeBank(id: string): Promise<void> {
+    try {
+      await this.banksTurn(async () => {
+        const banks = await this.db.updateValue<BankRecord[]>(BANKS, (stored = []) => stored.filter((b) => b.id !== id));
+        this.store.set({ banks }); // The firmware still holds its voices, so bankId stays.
+      });
+    } catch (e) {
+      this.toast(errorText(e), "error");
+    }
+  }
+
+  /**
+   * Restart the current firmware with this bank loaded into its patch memory, in place of the
+   * voices there. It stays there, in the firmware's saved data, until another bank is loaded.
+   */
+  async useBank(id: string): Promise<void> {
+    const cur = this.state.current;
+    if (!cur) return;
+    const request = { hash: cur.hash, id };
+    this.bankRequest = request;
+    try {
+      await this.restart();
+    } finally {
+      // Used up by the start, or not wanted later if this restart did not get that far.
+      if (this.bankRequest === request) this.bankRequest = null;
+    }
+  }
+
+  /** After a boot that was given a bank to load: say what became of it, and keep it. */
+  private async bankLoaded(entry: LibraryEntry, bank: BankRecord, syx: SyxResult): Promise<void> {
+    if (syx === "unsupported") {
+      this.toast(`${entry.name} has no DX7 patch memory, so it started without the bank “${bank.name}”.`);
+      return;
+    }
+    if (syx !== "loaded") return;
+    // Saved with the firmware's data from now on, in the same write as the voices themselves.
+    this.saveBanks.set(entry.hash, bank.id);
+    if (this.state.current?.hash !== entry.hash) return; // another firmware started meanwhile
+    this.store.set({ bankId: bank.id });
+    // Keep it in the saved data now, so it is there next time even if the firmware writes nothing.
+    try {
+      await this.engine.saveNow();
+      // saveNow queued the write; persist() says why if it fails.
+      if (await this.lastPersist) {
+        this.toast(`“${bank.name}” is in ${entry.name}'s patch memory. It stays there, with changes you save, until you load another bank.`);
+      }
+    } catch {
+      this.toast(`“${bank.name}” is loaded. It is kept in the saved data the next time ${entry.name} saves.`);
+    }
+  }
+
+  /** Download a bank as a standard .syx bulk dump. */
+  exportBank(bank: BankRecord): void {
+    downloadFile(new Blob([bulkDump(bank.data) as Uint8Array<ArrayBuffer>], { type: "application/octet-stream" }), `${fileStem(bank.name)}.syx`);
   }
 
   /** Ask the browser not to evict Vaver's storage (granted to installed apps, mostly). */

@@ -4,7 +4,7 @@ import wasmUrl from "./core/fm1_web.wasm?url";
 import workletUrl from "./worklet.ts?worker&url";
 import { Recording } from "./recorder";
 import { changedSectors, packSectors, type Sector } from "../storage/flash";
-import { LED_COUNT, POT_REST, type FrameMessage, type FromWorklet, type ToWorklet } from "./protocol";
+import { LED_COUNT, POT_REST, type SyxResult, type FrameMessage, type FromWorklet, type ToWorklet } from "./protocol";
 
 export interface BootRequest {
   hash: string;
@@ -92,7 +92,7 @@ export class Engine {
   private down = new Uint8Array(LED_COUNT);
   private requests = new Map<number, (snapshot: Snapshot) => void>();
   private nextRequest = 1;
-  private bootWaiters = new Map<number, { resolve: () => void; reject: (e: Error) => void }>();
+  private bootWaiters = new Map<number, { resolve: (syx: SyxResult) => void; reject: (e: Error) => void }>();
   /** Bumped by every boot and stop, so a boot that was overtaken knows to give up. */
   private generation = 0;
   /** Ends the wait of a boot still loading the core or unlocking sound, when it is overtaken. */
@@ -196,10 +196,11 @@ export class Engine {
   }
 
   /**
-   * Boot a firmware. Rejects with BootCancelled when stopped or replaced by another boot before
-   * it started; the engine is then in the state the stop or the other boot left it in.
+   * Boot a firmware; says what became of the DX7 bank, if one was given. Rejects with
+   * BootCancelled when stopped or replaced by another boot before it started; the engine is then
+   * in the state the stop or the other boot left it in.
    */
-  async boot(req: BootRequest): Promise<void> {
+  async boot(req: BootRequest): Promise<SyxResult> {
     const generation = ++this.generation;
     this.cancelBoots();
     this.setState("starting");
@@ -221,14 +222,15 @@ export class Engine {
       const pkg = req.bytes.slice().buffer;
       const sectors = req.sectors.length ? packSectors(req.sectors).buffer : null;
       const syx = req.syx ? req.syx.slice().buffer : null;
-      const booted = new Promise<void>((resolve, reject) => this.bootWaiters.set(seq, { resolve, reject }));
+      const booted = new Promise<SyxResult>((resolve, reject) => this.bootWaiters.set(seq, { resolve, reject }));
       const transfer: Transferable[] = [pkg];
       if (sectors) transfer.push(sectors);
       if (syx) transfer.push(syx);
       this.send({ type: "boot", seq, wasm: wasm.slice(0), package: pkg, sectors, syx, mhz: req.mhz, jit: true }, transfer);
-      await booted;
+      const syxResult = await booted;
       if (this.pot !== POT_REST) this.send({ type: "pot", value: this.pot });
       this.setState("running");
+      return syxResult;
     } catch (error) {
       // Stopped or overtaken: whatever failed belongs to a boot nobody waits for any more.
       if (error instanceof BootCancelled || generation !== this.generation) throw new BootCancelled();
@@ -471,7 +473,7 @@ export class Engine {
           this.confirmed = booted;
           for (const seq of this.sent.keys()) if (seq <= m.seq) this.sent.delete(seq);
         }
-        this.bootWaiters.get(m.seq)?.resolve();
+        this.bootWaiters.get(m.seq)?.resolve(m.syx);
         this.bootWaiters.delete(m.seq);
         // This page has it now: the worklet can let the firmware it replaced go.
         this.send({ type: "commit", seq: m.seq });
