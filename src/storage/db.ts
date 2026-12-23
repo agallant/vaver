@@ -199,6 +199,22 @@ export class Db {
   setValue(key: string, value: unknown): Promise<void> {
     return this.write("kv", key, value);
   }
+
+  /** Delete a value only if it is still `expected`, in one transaction. Says whether it was. */
+  async clearValueIf(key: string, expected: unknown): Promise<boolean> {
+    const db = await this.open();
+    const tx = db.transaction("kv", "readwrite");
+    const store = tx.objectStore("kv");
+    let cleared = false;
+    store.get(key).onsuccess = (e) => {
+      if ((e.target as IDBRequest).result === expected) {
+        store.delete(key);
+        cleared = true;
+      }
+    };
+    await done(tx);
+    return cleared;
+  }
 }
 
 export async function sha256(bytes: Uint8Array): Promise<string> {

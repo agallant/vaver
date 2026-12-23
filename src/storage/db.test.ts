@@ -54,4 +54,12 @@ describe("Db", () => {
       "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
     );
   });
+  it("clears a value only while it is still the one expected", async () => {
+    const db = new Db(new IDBFactory());
+    await db.setValue("k", "a");
+    expect(await db.clearValueIf("k", "b")).toBe(false);
+    expect(await db.getValue("k")).toBe("a");
+    expect(await db.clearValueIf("k", "a")).toBe(true);
+    expect(await db.getValue("k")).toBeUndefined();
+  });
 });

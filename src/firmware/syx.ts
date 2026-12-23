@@ -14,8 +14,17 @@ export interface Bank {
 /** The bank in a file: a bulk dump (F0 43 0n 09 20 00 … F7) or the bare 4096 bytes. */
 export function parseBank(file: Uint8Array): Bank {
   let data: Uint8Array;
-  if (file.length >= BANK_DATA + 8 && file[0] === 0xf0 && file[1] === 0x43 && file[3] === 0x09) {
+  if (file[0] === 0xf0) {
+    // Yamaha (43), sub-status 0 with any channel, format 9 (32 voices), 4096 bytes (20 00).
+    const framed = file.length >= BANK_DATA + 8 && file[1] === 0x43 && (file[2]! & 0xf0) === 0 && file[3] === 0x09
+      && file[4] === 0x20 && file[5] === 0x00 && file[7 + BANK_DATA] === 0xf7;
+    if (!framed) throw new Error("This is not a DX7 32-voice bank (.syx).");
     data = file.slice(6, 6 + BANK_DATA);
+    let sum = file[6 + BANK_DATA]!;
+    for (const b of data) sum += b;
+    if ((sum & 0x7f) !== 0 || data.some((b) => b > 0x7f)) {
+      throw new Error("This DX7 bank's checksum does not match its data: the file may be damaged.");
+    }
   } else if (file.length === BANK_DATA) {
     data = file.slice();
   } else {

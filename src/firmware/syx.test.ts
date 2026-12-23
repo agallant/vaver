@@ -24,7 +24,9 @@ describe("DX7 banks", () => {
 
   it("computes the 7-bit checksum", () => {
     const data = new Uint8Array(BANK_DATA).fill(1);
+    data[0] = 2; // the sum is no longer a multiple of 128: the checksum is not 0
     const dump = bulkDump(data);
+    expect(dump[4102]).not.toBe(0);
     let sum = dump[4102]!;
     for (const b of data) sum += b;
     expect(sum & 0x7f).toBe(0);
@@ -32,5 +34,14 @@ describe("DX7 banks", () => {
 
   it("refuses other files", () => {
     expect(() => parseBank(new Uint8Array(100))).toThrow(/DX7/);
+    const wrongFormat = bulkDump(bank());
+    wrongFormat[3] = 0x00; // a single voice, not a bank
+    expect(() => parseBank(wrongFormat)).toThrow(/not a DX7 32-voice bank/);
+  });
+
+  it("refuses a bulk dump whose checksum does not match", () => {
+    const damaged = bulkDump(bank());
+    damaged[6 + 200]! ^= 0x01;
+    expect(() => parseBank(damaged)).toThrow(/checksum/);
   });
 });
