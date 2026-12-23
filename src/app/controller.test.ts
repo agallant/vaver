@@ -471,7 +471,15 @@ describe("Controller: files opened with Vaver or shared to it", () => {
   it("puts an update off when files arrive while the work is being stored", async () => {
     const { app } = setup();
     const update = vi.fn();
-    expect(await app.applyUpdate(update, () => false)).toBe(false);
+    // Asked once the work is stored, not before.
+    const order: string[] = [];
+    const saveAll = app.saveAll.bind(app);
+    vi.spyOn(app, "saveAll").mockImplementation(async (...args) => {
+      order.push("save");
+      return saveAll(...args);
+    });
+    expect(await app.applyUpdate(update, () => (order.push("quiet"), false))).toBe(false);
+    expect(order).toEqual(["save", "quiet"]);
     expect(update).not.toHaveBeenCalled();
     expect(await app.applyUpdate(update)).toBe(true);
     expect(update).toHaveBeenCalledOnce();
