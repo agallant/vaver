@@ -1113,6 +1113,8 @@ export class Controller {
       this.removing.delete(entry.id);
     }
     this.toast(`Removed ${entry.name}. Its saved work stays on this device.`);
+    // A replaced build that played on until now goes with it.
+    void this.sweepBuilds();
   }
 
   // ------------------------------------------------------------------ saved work

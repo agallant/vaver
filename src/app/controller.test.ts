@@ -20,7 +20,7 @@ class FakeEngine {
   preload(): void {}
   unlock(): Promise<void> { return Promise.resolve(); }
   resume(): void {}
-  stop(): void { this.running = null; }
+  stop(): void { this.running = this.booted = null; }
   midi(): void {}
   cancelStarting(): void {
     for (const b of this.boots.splice(0)) b.reject(new BootCancelled());
@@ -793,6 +793,24 @@ describe("Controller: watching a firmware build", () => {
     await nextBoot(engine);
     engine.boots.at(-1)!.resolve("none");
     await playing;
+    await until(async () => (await db.getPackage(first)) === undefined, "the package to go");
+  });
+
+  it("removes a replaced build's package when the build is removed", async () => {
+    const { app, engine, db } = setup();
+    const build = new Build();
+    const first = await watched(app, engine, build);
+    build.write(fakePackage(8192));
+    await app.checkBuild();
+    const checking = app.checkBuild();
+    await nextBoot(engine);
+    engine.boots.splice(0)[0]!.reject(new Error("It crashed at start."));
+    await checking;
+    expect(await db.getPackage(first)).toBeDefined();
+    // Stopped watching, then the build is removed: what played on stops, and its package goes.
+    app.stopWatching();
+    await app.remove(app.state.library.find((e) => e.id === "dev:my-fw")!);
+    expect(engine.running).toBeNull();
     await until(async () => (await db.getPackage(first)) === undefined, "the package to go");
   });
 
