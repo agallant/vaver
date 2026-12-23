@@ -569,7 +569,10 @@ export class Controller {
     // any changes the firmware saves to its voices. The request is used up by this start.
     const request = this.bankRequest?.hash === entry.hash ? this.bankRequest : null;
     if (request) this.bankRequest = null;
-    const bank = request ? this.state.banks.find((b) => b.id === request.id) : undefined;
+    // From the library as stored: another tab may have removed the bank since this one listed it.
+    const stored = request ? await sw.wait(this.db.getValue<BankRecord[]>(BANKS).catch(() => undefined)) : undefined;
+    if (stored) this.store.set({ banks: stored });
+    const bank = request ? (stored ?? this.state.banks).find((b) => b.id === request.id) : undefined;
     // Kept from its saved data, for the saves it makes from its first one on. A start that is
     // cancelled leaves the session it would have replaced (perhaps of this same firmware) running,
     // so that one's bank is put back.
