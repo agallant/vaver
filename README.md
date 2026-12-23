@@ -29,6 +29,9 @@ and FM-1 are trademarks of their owners.
 - **MIDI**: in browsers with Web MIDI (Chrome, Edge, Firefox; not Safari), pick an input in
   Settings → MIDI and play the firmware from a MIDI keyboard or controller. MIDI goes into the
   FM-1's MIDI IN jack, so each firmware reads it as on the instrument.
+- **Recording**: the record button (top bar) records what plays, across firmware changes, up to
+  ten minutes. Stopping saves a 16-bit stereo WAV file for a DAW; on phones you can share it
+  straight to another app.
 - **Saved work**: whatever a firmware saves (patterns, patches, settings) is kept on the device,
   separately for each firmware. Settings → Saved work exports it as a `.fm1save` backup, in the
   same format as fm1-emu's page and DAW plugin, and imports one back.
@@ -93,12 +96,11 @@ in [.github/setup/README.md](.github/setup/README.md).
 
 Each step lands without getting in the way of just picking a firmware and playing.
 
-1. **Recording**: capture what you play to a WAV file, for a DAW.
-2. **Patch banks**: load DX7 `.syx` banks into the firmwares that take them, and keep a library
+1. **Patch banks**: load DX7 `.syx` banks into the firmwares that take them, and keep a library
    of banks and backups.
-3. **Firmware development**: reload a build from disk on change, performance and timing
+2. **Firmware development**: reload a build from disk on change, performance and timing
    readouts, screen captures, input scripts for repeatable tests.
-4. **More sources**: other firmware hubs and catalogs, opening `.fwsc` files straight from the
+3. **More sources**: other firmware hubs and catalogs, opening `.fwsc` files straight from the
    system (file handlers, share target).
 
 ## Credits and licences

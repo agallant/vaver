@@ -15,6 +15,8 @@ const paths = {
   offline: "M3 3l18 18M8.5 16.5a5 5 0 0 1 7 0M5 13a10 10 0 0 1 4-2.5M19 13a10 10 0 0 0-2.4-1.8M2 9.5a15 15 0 0 1 5-3M22 9.5A15 15 0 0 0 11 5.1M12 20h.01",
   search: "M11 18a7 7 0 1 0 0-14 7 7 0 0 0 0 14zM20 20l-4-4",
   save: "M5 4h11l3 3v13H5zM8 4v5h7V4M8 20v-6h8v6",
+  record: "M12 19a7 7 0 1 0 0-14 7 7 0 0 0 0 14z",
+  stop: "M7 7h10v10H7z",
 } as const;
 
 export type IconName = keyof typeof paths;

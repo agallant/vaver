@@ -2,6 +2,7 @@
 // firmwares, input, and the frames and saves that come back.
 import wasmUrl from "./core/fm1_web.wasm?url";
 import workletUrl from "./worklet.ts?worker&url";
+import { Recording } from "./recorder";
 import { changedSectors, packSectors, type Sector } from "../storage/flash";
 import { LED_COUNT, POT_REST, type FrameMessage, type FromWorklet, type ToWorklet } from "./protocol";
 
@@ -35,7 +36,12 @@ export interface EngineEvents {
   /** A boot failed and the firmware the worklet still runs is the running one again. */
   restored(): void;
   stats(stats: EngineStats): void;
+  /** A recording has to end by itself: it reached its length limit, or the audio thread died. */
+  recordingEnds(reason: "full" | "failed"): void;
 }
+
+/** How long stopRecording() waits for the audio thread's last chunk. */
+const RECORD_STOP_WAIT_MS = 2000;
 
 type FrameListener = (frame: FrameMessage) => void;
 
@@ -95,6 +101,11 @@ export class Engine {
   private cancelled = new Set<number>();
   private statWindow = { started: 0, busy: 0, emulated: 0, starved: 0 };
   private _state: EngineState = "idle";
+  private recording: Recording | null = null;
+  private recordingId = 0;
+  private recordingDone: ((wav: Blob | null) => void) | null = null;
+  private recordingWait: ReturnType<typeof setTimeout> | null = null;
+  private fullNotified = false;
   pot = POT_REST;
 
   constructor(private readonly events: EngineEvents) {
@@ -159,6 +170,16 @@ export class Engine {
         await ctx.audioWorklet.addModule(workletUrl);
         const node = new AudioWorkletNode(ctx, "fm1", { numberOfInputs: 0, numberOfOutputs: 1, outputChannelCount: [2] });
         node.port.onmessage = (e: MessageEvent<FromWorklet>) => this.receive(e.data);
+        // The audio thread died: a recording in progress keeps what it already has, and the next
+        // start builds a new node on the same context.
+        node.onprocessorerror = () => {
+          if (this.recording && !this.recordingDone) this.events.recordingEnds("failed");
+          if (this.node !== node) return;
+          this.node = null;
+          this.nodeSetup = null;
+          node.disconnect();
+          this.audioThreadDied();
+        };
         node.connect(ctx.destination);
         this.node = node;
       })().catch((e: unknown) => {
@@ -224,6 +245,60 @@ export class Engine {
     }
   }
 
+  /** Start recording the output (it carries on across firmware changes). */
+  startRecording(): void {
+    if (!this.ctx || !this.node || this.recording) return;
+    this.recording = new Recording(this.ctx.sampleRate);
+    this.fullNotified = false;
+    this.send({ type: "record", on: true, id: ++this.recordingId });
+  }
+
+  /** Stop recording; the WAV file of everything recorded, or null if nothing was. */
+  stopRecording(): Promise<Blob | null> {
+    if (!this.recording) return Promise.resolve(null);
+    if (!this.recordingDone) {
+      this.send({ type: "record", on: false, id: this.recordingId });
+      // The audio thread answers at once; if it never does (it crashed), keep what arrived.
+      const rec = this.recording;
+      this.recordingWait = setTimeout(() => {
+        if (this.recording === rec) this.finishRecording();
+      }, RECORD_STOP_WAIT_MS);
+    }
+    return new Promise((resolve) => {
+      const previous = this.recordingDone;
+      this.recordingDone = (wav) => {
+        previous?.(wav);
+        resolve(wav);
+      };
+    });
+  }
+
+  private onAudio(id: number, pcm: Int16Array, last: boolean): void {
+    const rec = this.recording;
+    // Audio of a recording that already ended (it timed out) is not this one's.
+    if (!rec || id !== this.recordingId) return;
+    if (!last) {
+      if (!rec.add(pcm) && !this.fullNotified) {
+        this.fullNotified = true;
+        this.events.recordingEnds("full");
+      }
+      return;
+    }
+    this.finishRecording();
+  }
+
+  /** End the recording with what has arrived, for whoever waits on stopRecording(). */
+  private finishRecording(): void {
+    const rec = this.recording;
+    const done = this.recordingDone;
+    if (!rec || !done) return;
+    if (this.recordingWait !== null) clearTimeout(this.recordingWait);
+    this.recordingWait = null;
+    this.recording = null;
+    this.recordingDone = null;
+    done(rec.seconds > 0 ? rec.toWav() : null);
+  }
+
   /** Stop the firmware (keeping the audio output). */
   /**
    * Cancel a boot that has not yet replaced the running firmware, which keeps running. A boot
@@ -262,6 +337,23 @@ export class Engine {
     for (const resolve of this.requests.values()) resolve({ flash: null, error: "The firmware stopped." });
     this.requests.clear();
     this.setState("idle");
+  }
+
+  /** The worklet is gone, with whatever it ran: nothing runs, and a boot in progress fails. */
+  private audioThreadDied(): void {
+    const message = "The sound engine stopped. Start the firmware again.";
+    this.generation++;
+    this.cancelStart?.();
+    this.cancelStart = null;
+    for (const waiter of this.bootWaiters.values()) waiter.reject(new Error(message));
+    this.bootWaiters.clear();
+    this.session = null;
+    this.confirmed = null;
+    this.cancelled.clear();
+    this.sent.clear();
+    for (const resolve of this.requests.values()) resolve({ flash: null, error: message });
+    this.requests.clear();
+    this.setState("error", message);
   }
 
   private cancelBoots(): void {
@@ -406,10 +498,15 @@ export class Engine {
       }
       case "flash-changed":
         return;
+      case "audio":
+        this.onAudio(m.id, m.pcm, m.last === true);
+        return;
       case "error": {
         if (m.seq !== undefined) this.sent.delete(m.seq);
         // The emulator crashed: the worklet runs nothing a failed boot could go back to.
         if (m.fatal && m.seq === this.confirmed?.seq) this.confirmed = null;
+        // The emulator crashed while recording: end the recording with the audio it has.
+        if (m.fatal && this.recording && !this.recordingDone) this.events.recordingEnds("failed");
         const waiter = m.seq !== undefined ? this.bootWaiters.get(m.seq) : undefined;
         if (waiter) {
           this.bootWaiters.delete(m.seq!);

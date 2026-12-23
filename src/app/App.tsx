@@ -1,4 +1,4 @@
-import { useEffect, useState } from "preact/hooks";
+import { useEffect, useRef, useState } from "preact/hooks";
 import type { Controller } from "./controller";
 import { Device } from "./Device";
 import { Icon } from "./icons";
@@ -38,6 +38,7 @@ export function App({ app }: { app: Controller }) {
             <span class="visually-hidden">Offline</span>
           </span>
         )}
+        <RecordButton app={app} />
         <button
           type="button"
           class={`chip hold${hold ? " on" : ""}`}
@@ -83,6 +84,59 @@ export function App({ app }: { app: Controller }) {
       {!sheet && <Toaster app={app} />}
       <DropTarget app={app} />
     </div>
+  );
+}
+
+function RecordButton({ app }: { app: Controller }) {
+  const since = useStore(app.store, (s) => s.recordingSince);
+  const stopping = useStore(app.store, (s) => s.recordingStopping);
+  const unshared = useStore(app.store, (s) => s.unsharedRecording);
+  const running = useStore(app.store, (s) => s.engine === "running");
+  // Record, Share and discard take Stop's place: a quick second tap on Stop must not reach them.
+  const shownAt = useRef(0);
+  const settled = () => performance.now() - shownAt.current > 600;
+  useEffect(() => {
+    shownAt.current = performance.now();
+  }, [since, unshared]);
+  const [, tick] = useState(0);
+  useEffect(() => {
+    if (!since) return;
+    const timer = setInterval(() => tick((t) => t + 1), 500);
+    return () => clearInterval(timer);
+  }, [since]);
+  if (!since) {
+    return (
+      <>
+        {unshared ? (
+          // The recording waits here until shared or discarded; recording again waits for that.
+          <span class="chip-pair">
+            <button type="button" class="chip" aria-label={`Share recording ${unshared.name}`} onClick={() => {
+              if (settled()) void app.shareRecording();
+            }}>
+              <Icon name="upload" size={16} /> <span aria-hidden="true">Share</span>
+            </button>
+            <button type="button" class="icon-button" aria-label="Discard the unshared recording" onClick={() => {
+              if (settled()) app.discardRecording();
+            }}>
+              <Icon name="close" size={18} />
+            </button>
+          </span>
+        ) : (
+          <button type="button" class="icon-button rec" aria-label="Record to a WAV file" disabled={!running} onClick={() => {
+            if (settled()) app.startRecording();
+          }}>
+            <Icon name="record" />
+          </button>
+        )}
+      </>
+    );
+  }
+  const s = Math.floor((Date.now() - since) / 1000);
+  const time = `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+  return (
+    <button type="button" class="chip recording" aria-label={`Stop recording (${time})`} disabled={stopping} onClick={() => void app.stopRecording()}>
+      <Icon name="stop" size={16} /> <span aria-hidden="true">{time}</span>
+    </button>
   );
 }
 
