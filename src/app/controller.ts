@@ -103,6 +103,7 @@ export class Controller {
   readonly db = new Db();
   readonly midi: MidiIn;
   private stopping: Promise<void> | null = null;
+  private sharing: Promise<void> | null = null;
   private toastId = 0;
   private saveRevisions = new Map<string, number>();
   private saveQueue: Promise<boolean> = Promise.resolve(true);
@@ -274,6 +275,8 @@ export class Controller {
 
   /** Start recording what plays. Call from a gesture. */
   startRecording(): void {
+    // One unshared recording at a time: the next one would replace it.
+    if (this.state.unsharedRecording || this.stopping) return;
     if (!this.engine.running) {
       this.toast("Start a firmware first, then record.");
       return;
@@ -320,8 +323,18 @@ export class Controller {
     }
   }
 
-  /** Share the finished recording (from a gesture). It is kept if the share sheet is dismissed. */
-  async shareRecording(): Promise<void> {
+  /**
+   * Share the finished recording (from a gesture). It is kept if the share sheet is dismissed.
+   * Repeated calls share the one share sheet in progress.
+   */
+  shareRecording(): Promise<void> {
+    this.sharing ??= this.shareOnce().finally(() => {
+      this.sharing = null;
+    });
+    return this.sharing;
+  }
+
+  private async shareOnce(): Promise<void> {
     const file = this.state.unsharedRecording;
     if (!file) return;
     try {
@@ -335,6 +348,7 @@ export class Controller {
 
   /** Let go of a finished recording that was not shared. */
   discardRecording(): void {
+    if (this.sharing) return;
     this.store.set({ unsharedRecording: null });
   }
 

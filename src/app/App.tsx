@@ -107,7 +107,8 @@ function RecordButton({ app }: { app: Controller }) {
   if (!since) {
     return (
       <>
-        {unshared && (
+        {unshared ? (
+          // The recording waits here until shared or discarded; recording again waits for that.
           <span class="chip-pair">
             <button type="button" class="chip" aria-label={`Share recording ${unshared.name}`} onClick={() => {
               if (settled()) void app.shareRecording();
@@ -120,12 +121,13 @@ function RecordButton({ app }: { app: Controller }) {
               <Icon name="close" size={18} />
             </button>
           </span>
+        ) : (
+          <button type="button" class="icon-button rec" aria-label="Record to a WAV file" disabled={!running} onClick={() => {
+            if (settled()) app.startRecording();
+          }}>
+            <Icon name="record" />
+          </button>
         )}
-        <button type="button" class="icon-button rec" aria-label="Record to a WAV file" disabled={!running} onClick={() => {
-          if (settled()) app.startRecording();
-        }}>
-          <Icon name="record" />
-        </button>
       </>
     );
   }
