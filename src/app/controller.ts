@@ -1,6 +1,6 @@
 // What the app does, apart from how it looks: the firmware library, booting, saving, and the
 // state the screens draw.
-import { BootCancelled, Engine, type EngineState, type EngineStats } from "../engine/engine";
+import { BootCancelled, Engine, type EngineEvents, type EngineState, type EngineStats } from "../engine/engine";
 import type { SyxResult } from "../engine/protocol";
 import {
   fetchHubCatalog, loadBundledCatalog, mergeHub, minMhzFor,
@@ -101,7 +101,11 @@ const HUB_CACHE = "hub-catalog";
 /** How long a taken update has to reload the page before the paused firmware plays on. */
 const UPDATE_RELOAD_MS = 10000;
 const BANKS = "banks";
-/** The bank last loaded into a firmware's patch memory (it stays there, in the firmware's saved data). */
+
+export interface ControllerDeps {
+  db?: Db;
+  engine?: (events: EngineEvents) => Engine;
+}
 
 /** A replaced version kept as a library entry of its own, to play or export its saved work. */
 function oldVersionEntry(replaced: LibraryEntry): LibraryEntry {
@@ -118,7 +122,7 @@ function oldVersionEntry(replaced: LibraryEntry): LibraryEntry {
 export class Controller {
   readonly store: Store<AppState>;
   readonly engine: Engine;
-  readonly db = new Db();
+  readonly db: Db;
   readonly midi: MidiIn;
   private stopping: Promise<void> | null = null;
   private sharing: Promise<void> | null = null;
@@ -161,7 +165,9 @@ export class Controller {
   /** Set while an app update is being applied: no firmware starts until the page reloads. */
   private updating = false;
 
-  constructor(readonly base: string) {
+  /** `deps` stand in for the database and sound engine in tests. */
+  constructor(readonly base: string, deps: ControllerDeps = {}) {
+    this.db = deps.db ?? new Db();
     this.store = new Store<AppState>({
       sheet: null,
       engine: "idle",
@@ -186,7 +192,7 @@ export class Controller {
       banks: [],
       bankId: null,
     });
-    this.engine = new Engine({
+    this.engine = (deps.engine ?? ((events) => new Engine(events)))({
       state: (engine, detail) => this.store.set({ engine, engineDetail: detail ?? "" }),
       saved: (hash, sectors) => this.persist(hash, sectors),
       // Also when the switch that started the failed boot has already been overtaken.
