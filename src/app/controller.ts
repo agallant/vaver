@@ -8,6 +8,7 @@ import {
 } from "../firmware/catalog";
 import { fetchPackage, fetchUrl } from "../firmware/fetch";
 import { checkPackage, fileStem } from "../firmware/fwsc";
+import { kindOf, takeShared } from "./shared";
 import { bulkDump, parseBank } from "../firmware/syx";
 import { MidiIn } from "../input/midi";
 import { Db, sha256, type LibraryEntry, type Source } from "../storage/db";
@@ -229,16 +230,20 @@ export class Controller {
     const params = new URLSearchParams(location.search);
     const fw = params.get("fw");
     const pkg = params.get("package");
-    if (pkg || fw) {
+    const shared = params.has("share-target");
+    if (pkg || fw || shared) {
       history.replaceState(null, "", location.pathname);
     }
     if (pkg) {
-      this.store.set({ sheet: "library" });
-      this.toast(`Tap "Open" to load the firmware from ${new URL(pkg, location.href).host}.`, "info", {
-        label: "Open",
-        run: () => void this.openUrl(pkg),
-      });
+      this.offerLink(pkg);
       return;
+    }
+    if (shared) {
+      const { files, link } = await takeShared(this.base).catch(() => ({ files: [], link: null }));
+      if (files.length || link) {
+        await this.receive(files, link);
+        return;
+      }
     }
     const wanted = fw ? library.find((e) => e.catalogId === fw || e.id === fw) : undefined;
     const last = wanted ?? library.find((e) => e.id === this.state.settings.last);
@@ -726,6 +731,52 @@ export class Controller {
       if (entry) await this.play(entry);
     } catch (e) {
       this.toast(errorText(e), "error");
+    }
+  }
+
+  /** Offer to load the firmware at a link: the download waits for a tap, which also unlocks sound. */
+  private offerLink(url: string): void {
+    this.store.set({ sheet: "library" });
+    this.toast(`Tap "Open" to load the firmware from ${new URL(url, location.href).host}.`, "info", {
+      label: "Open",
+      run: () => void this.openUrl(url),
+    });
+  }
+
+  /**
+   * Files and links that reach Vaver from the system: opened with it, or shared to it. They come
+   * without a tap, so nothing plays yet: firmware joins the library and waits for a tap, and banks
+   * join the bank library.
+   */
+  async receive(files: File[], link: string | null = null): Promise<void> {
+    let firmware: LibraryEntry | null = null;
+    let banks = 0;
+    for (const file of files) {
+      if (kindOf(file.name) === "bank") {
+        if (await this.addBank(file)) banks++;
+        continue;
+      }
+      try {
+        const bytes = new Uint8Array(await file.arrayBuffer());
+        firmware = await this.add(bytes, { source: "file", name: fileStem(file.name), version: "", author: "" });
+      } catch (e) {
+        this.toast(`${file.name}: ${errorText(e)}`, "error");
+      }
+    }
+    const banksAdded = banks === 1 ? "The bank is in your bank library." : `${banks} banks are in your bank library.`;
+    if (firmware) {
+      const entry = firmware;
+      if (this.state.current || this.starting) {
+        this.toast(`${entry.name} is in your library.`, "info", { label: "Play", run: () => void this.play(entry) });
+      } else {
+        this.store.set({ pending: entry, sheet: null });
+        if (banks) this.toast(banksAdded);
+      }
+    } else if (banks) {
+      this.store.set({ sheet: "settings" });
+      this.toast(banksAdded);
+    } else if (link && !files.length) {
+      this.offerLink(link);
     }
   }
 

@@ -2,6 +2,7 @@ import "fake-indexeddb/auto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { BootCancelled, type BootRequest, type Engine, type EngineEvents } from "../engine/engine";
 import type { SyxResult } from "../engine/protocol";
+import { fakePackage } from "../firmware/fixtures";
 import { BANK_DATA, bulkDump } from "../firmware/syx";
 import { Db, type LibraryEntry } from "../storage/db";
 import { exportSave } from "../storage/flash";
@@ -322,5 +323,55 @@ describe("Controller: DX7 banks", () => {
     expect(engine.requests.at(-1)?.syx).toBeNull();
     engine.boots[0]!.resolve("none");
     await again;
+  });
+});
+
+describe("Controller: files opened with Vaver or shared to it", () => {
+  const fwFile = (name = "mine.fwsc") => new File([fakePackage() as Uint8Array<ArrayBuffer>], name);
+
+  it("adds a firmware and waits for a tap to play it", async () => {
+    const { app, engine } = setup();
+    await app.receive([fwFile()]);
+    expect(app.state.library.map((e) => e.name)).toEqual(["mine"]);
+    expect(app.state.pending?.name).toBe("mine");
+    expect(app.state.sheet).toBeNull();
+    expect(engine.requests).toHaveLength(0); // nothing plays without a tap
+  });
+
+  it("offers to play it when a firmware is already playing", async () => {
+    const { app, engine, db } = setup();
+    const fw = entry("other", "h1");
+    await addFirmware(app, db, fw);
+    const playing = app.play(fw);
+    await settle();
+    engine.boots[0]!.resolve("none");
+    await playing;
+
+    await app.receive([fwFile()]);
+    expect(app.state.current?.name).toBe("other");
+    expect(app.state.pending).toBeNull();
+    expect(app.state.toast?.action?.label).toBe("Play");
+  });
+
+  it("adds a bank to the bank library and shows it", async () => {
+    const { app } = setup();
+    await app.receive([bankFile()]);
+    expect(app.state.banks).toHaveLength(1);
+    expect(app.state.sheet).toBe("settings");
+  });
+
+  it("says which file is not a firmware, and keeps the rest", async () => {
+    const { app } = setup();
+    await app.receive([new File([new Uint8Array(10)], "notes.txt"), bankFile()]);
+    expect(app.state.banks).toHaveLength(1);
+    expect(app.state.library).toHaveLength(0);
+  });
+
+  it("offers to download a shared link", async () => {
+    vi.stubGlobal("location", new URL("https://vaver.test/"));
+    const { app } = setup();
+    await app.receive([], "https://example.com/fw.fwsc");
+    expect(app.state.toast?.action?.label).toBe("Open");
+    expect(app.state.sheet).toBe("library");
   });
 });
