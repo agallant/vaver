@@ -31,12 +31,20 @@ export function sharedLink(fields: { url?: string; text?: string; title?: string
   return linkIn([fields.text, fields.title, url].filter(Boolean).join(" "));
 }
 
-/** Take the share with this id, removing only it (another may be arriving meanwhile). */
-export async function takeShared(base: string, id: string): Promise<{ files: File[]; link: string | null }> {
+/** What a share held, and a way to remove it once it is safely received. */
+export interface Shared {
+  files: File[];
+  link: string | null;
+  /** Remove this share (only it: another may be arriving meanwhile). */
+  done(): Promise<void>;
+}
+
+/** Read the share with this id. It stays stored until `done()`, so a page closed midway can read it again. */
+export async function takeShared(base: string, id: string): Promise<Shared> {
   const scope = new URL(base, location.href).href;
   const files: File[] = [];
   const fields: Record<string, string> = {};
-  if (typeof caches === "undefined" || !/^[\w-]+$/.test(id)) return { files, link: null };
+  if (typeof caches === "undefined" || !/^[\w-]+$/.test(id)) return { files, link: null, done: async () => {} };
   const cache = await caches.open(`vaver-shared:${scope}`);
   const prefix = new URL(`shared/${id}/`, scope).href;
   const keys = (await cache.keys()).filter((k) => k.url.startsWith(prefix));
@@ -52,6 +60,8 @@ export async function takeShared(base: string, id: string): Promise<{ files: Fil
       fields[name] = await response.text();
     }
   }
-  for (const request of keys) await cache.delete(request);
-  return { files, link: sharedLink(fields) };
+  const done = async (): Promise<void> => {
+    for (const request of keys) await cache.delete(request);
+  };
+  return { files, link: sharedLink(fields), done };
 }

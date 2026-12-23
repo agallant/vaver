@@ -40,7 +40,11 @@ const updateSW = registerSW({
       const pending = inbound;
       void pending.then(() => {
         if (pending !== inbound) return whenIdle(); // more arrived meanwhile
-        if (app.engine.state === "idle" && !app.state.current) void app.applyUpdate(activate);
+        if (app.engine.state !== "idle" || app.state.current) return;
+        // Asked again once the work is stored: files that arrive meanwhile put the update off.
+        void app.applyUpdate(activate, () => pending === inbound).then((went) => {
+          if (!went && pending !== inbound) whenIdle();
+        });
       });
     };
     whenIdle();

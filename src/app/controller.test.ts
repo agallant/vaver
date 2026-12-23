@@ -439,6 +439,44 @@ describe("Controller: files opened with Vaver or shared to it", () => {
     expect(app.state.toast?.text).toMatch(/had no firmware, bank or https link/);
   });
 
+  it("keeps a share stored until it is in the library", async () => {
+    // A small Cache Storage: what the service worker stored for share "7-abc".
+    const store = new Map<string, Response>();
+    const base = "https://vaver.test/";
+    store.set(`${base}shared/7-abc/file-0`, new Response(fakePackage() as Uint8Array<ArrayBuffer>, { headers: { "x-name": "kept.fwsc" } }));
+    const cache = {
+      keys: async () => [...store.keys()].map((u) => new Request(u)),
+      match: async (r: Request) => store.get(r.url)?.clone(),
+      delete: async (r: Request) => store.delete(r.url),
+    };
+    vi.stubGlobal("caches", { open: async () => cache });
+    vi.stubGlobal("location", new URL(`${base}?share-target=7-abc`));
+    const cleared: number[] = [];
+    vi.stubGlobal("history", { replaceState: () => cleared.push(store.size) });
+    vi.stubGlobal("fetch", () => Promise.reject(new Error("offline")));
+    const { app, db } = setup();
+    const addToLibrary = db.addToLibrary.bind(db);
+    let storedWhileSaving = -1;
+    vi.spyOn(db, "addToLibrary").mockImplementation(async (...args) => {
+      storedWhileSaving = store.size; // a page closed now could still read the share again
+      return addToLibrary(...args);
+    });
+    await app.init();
+    expect(app.state.pending?.name).toBe("kept");
+    expect(storedWhileSaving).toBe(1);
+    expect(cleared).toEqual([1]); // the address went only once the firmware was in the library
+    expect(store.size).toBe(0);
+  });
+
+  it("puts an update off when files arrive while the work is being stored", async () => {
+    const { app } = setup();
+    const update = vi.fn();
+    expect(await app.applyUpdate(update, () => false)).toBe(false);
+    expect(update).not.toHaveBeenCalled();
+    expect(await app.applyUpdate(update)).toBe(true);
+    expect(update).toHaveBeenCalledOnce();
+  });
+
   it("offers the shared link when none of the files could be added", async () => {
     vi.stubGlobal("location", new URL("https://vaver.test/"));
     const { app } = setup();

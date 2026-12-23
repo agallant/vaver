@@ -231,7 +231,8 @@ export class Controller {
     const fw = params.get("fw");
     const pkg = params.get("package");
     const shared = params.get("share-target");
-    if (pkg || fw || shared) {
+    // A share's address stays until the share is received, so a page closed midway reopens to it.
+    if (pkg || fw || shared === "failed") {
       history.replaceState(null, "", location.pathname);
     }
     if (pkg) {
@@ -246,10 +247,13 @@ export class Controller {
         this.toast("What you shared could not be read, so nothing was added. Try sharing it again.", "error");
       } else if (received.files.length || received.link) {
         await this.receive(received.files, received.link);
-        return;
       } else {
         this.toast("What you shared had no firmware, bank or https link in it, so nothing was added.", "error");
       }
+      // Received (or reported): now it can go.
+      history.replaceState(null, "", location.pathname);
+      await received?.done().catch(() => {});
+      if (received && (received.files.length || received.link)) return;
     }
     const wanted = fw ? library.find((e) => e.catalogId === fw || e.id === fw) : undefined;
     const last = wanted ?? library.find((e) => e.id === this.state.settings.last);
@@ -968,8 +972,12 @@ export class Controller {
   }
 
   /** Take a new version of the app, once the current work is safely stored (and frozen). */
-  async applyUpdate(update: () => void): Promise<void> {
-    if (this.updating) return;
+  /**
+   * Store the firmware's work, then take the update. `stillQuiet` is asked again once the work is
+   * stored; if it says no (files arrived meanwhile), the update waits. Says whether it went ahead.
+   */
+  async applyUpdate(update: () => void, stillQuiet: () => boolean = () => true): Promise<boolean> {
+    if (this.updating) return false;
     // No firmware may start until the page reloads: it would run unpaused and its work be lost.
     this.updating = true;
     this.cancelSwitch?.();
@@ -977,10 +985,10 @@ export class Controller {
     this.switchToken++;
     this.starting = null;
     this.engine.cancelStarting();
-    if (!(await this.saveAll(true))) {
+    if (!(await this.saveAll(true)) || !stillQuiet()) {
       this.updating = false;
       this.reconcile();
-      return;
+      return false;
     }
     const token = this.switchToken;
     update();
@@ -993,6 +1001,7 @@ export class Controller {
         this.engine.resume();
       }
     }, UPDATE_RELOAD_MS);
+    return true;
   }
 
   /**
