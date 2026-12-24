@@ -25,6 +25,11 @@ and FM-1 are trademarks of their owners.
   changing for a second. The format doesn't say how long a whole file is, so have your build
   write the file in one go (write it elsewhere, then move it into place) so a half-written one is
   never seen.
+- **Performance**: Settings → Now playing → **Performance details** shows the audio thread's
+  load over the last minute, the lowest speed, dropouts (audio blocks the firmware left
+  unfilled), how many seconds it fell behind, emulated time and what the compiler did. **Copy
+  report** puts it all, with the firmware, clock, Vaver build and browser, on the clipboard for a
+  bug report.
 - **From other apps**: installed on Android, Vaver is in the Share menu. Share a `.fwsc`, a
   `.syx` bank or a link to a package from your files, browser or chat app. Installed from Chrome
   or Edge on a computer, Vaver opens `.fwsc` and `.syx` files (Open with). A firmware joins the
@@ -111,8 +116,7 @@ in [.github/setup/README.md](.github/setup/README.md).
 
 Each step lands without getting in the way of just picking a firmware and playing.
 
-1. **Firmware development**: performance and timing readouts, screen captures, input scripts
-   for repeatable tests.
+1. **Firmware development**: screen captures, input scripts for repeatable tests.
 2. **More sources**: other firmware hubs and catalogs.
 
 ## Credits and licences

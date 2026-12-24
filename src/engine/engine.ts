@@ -23,6 +23,14 @@ export interface EngineStats {
   /** Audio blocks left unfilled in the last second. */
   starved: number;
   jitRegions: number;
+  /** Code regions the compiler gave up on (they run interpreted), and its last error. */
+  jitFailed: number;
+  jitError: string;
+  /** Compiled code size, and time spent compiling, since the firmware started. */
+  jitBytes: number;
+  jitCompileMs: number;
+  /** Emulated milliseconds since the firmware started. */
+  uptimeMs: number;
   halted: boolean;
   playing: boolean;
 }
@@ -534,6 +542,11 @@ export class Engine {
       load: w.busy / elapsed,
       starved: w.starved,
       jitRegions: m.jit.regions,
+      jitFailed: m.jit.failed,
+      jitError: m.jit.error,
+      jitBytes: m.jit.bytes,
+      jitCompileMs: m.jit.compileMs,
+      uptimeMs: m.ms,
       halted: m.halted,
       playing: m.playing,
     });

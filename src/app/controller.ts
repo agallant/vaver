@@ -2,6 +2,7 @@
 // state the screens draw.
 import { BootCancelled, Engine, type EngineEvents, type EngineState, type EngineStats } from "../engine/engine";
 import type { SyxResult } from "../engine/protocol";
+import { addSample, perfReport, type PerfLog } from "../engine/perf";
 import {
   fetchHubCatalog, loadBundledCatalog, mergeHub, minMhzFor,
   type Catalog, type CatalogEntry,
@@ -66,6 +67,8 @@ export interface AppState {
   hub: "idle" | "loading" | "live" | "offline";
   downloads: Record<string, Download>;
   stats: EngineStats | null;
+  /** The current firmware's run so far, for the performance readouts. */
+  perf: PerfLog | null;
   settings: Settings;
   toast: Toast | null;
   updateReady: (() => void) | null;
@@ -200,6 +203,7 @@ export class Controller {
       hub: "idle",
       downloads: {},
       stats: null,
+      perf: null,
       settings: loadSettings(),
       toast: null,
       updateReady: null,
@@ -218,7 +222,8 @@ export class Controller {
       saved: (hash, sectors) => this.persist(hash, sectors),
       // Also when the switch that started the failed boot has already been overtaken.
       restored: () => this.reconcile(),
-      stats: (stats) => this.store.set({ stats }),
+      // A switch clears the stats, so the first sample after one starts a new log.
+      stats: (stats) => this.store.set({ stats, perf: addSample(this.state.stats ? this.state.perf : null, stats) }),
       recordingEnds: (reason) => void this.stopRecording(reason),
     });
     this.midi = new MidiIn((bytes) => this.engine.midi(bytes));
@@ -1387,6 +1392,32 @@ export class Controller {
   /** Download a bank as a standard .syx bulk dump. */
   exportBank(bank: BankRecord): void {
     downloadFile(new Blob([bulkDump(bank.data) as Uint8Array<ArrayBuffer>], { type: "application/octet-stream" }), `${fileStem(bank.name)}.syx`);
+  }
+
+  /** The performance report for the firmware playing, or null before its first second. */
+  perfReport(): string | null {
+    const { current, stats, perf, settings } = this.state;
+    if (!current || !stats || !perf) return null;
+    return perfReport({
+      firmware: `${current.name} ${current.version}`.trim(),
+      hash: current.hash,
+      mhz: current.mhz,
+      build: `${__BUILD_LABEL__} ${__BUILD_SHA__.slice(0, 7)}`,
+      device: navigator.userAgent,
+      latency: settings.latency,
+    }, stats, perf);
+  }
+
+  /** Copy the performance report; where copying is not allowed, save it as a file instead. */
+  async copyPerfReport(): Promise<void> {
+    const text = this.perfReport();
+    if (!text) return;
+    try {
+      await navigator.clipboard.writeText(text);
+      this.toast("Performance report copied.", "info");
+    } catch {
+      downloadFile(new Blob([text], { type: "text/plain" }), "vaver-performance.txt");
+    }
   }
 
   /** Ask the browser not to evict Vaver's storage (granted to installed apps, mostly). */

@@ -1,8 +1,10 @@
 import { useEffect, useRef, useState } from "preact/hooks";
+import { LOAD_LIMIT } from "../engine/perf";
 import { CLOCKS } from "../engine/protocol";
 import { KEYBOARD_HELP } from "../input/keyboard";
 import type { Controller } from "./controller";
 import { Icon } from "./icons";
+import { PerfDetails } from "./Perf";
 import { formatSize } from "./Library";
 import type { Latency } from "./settings";
 import { useStore } from "./store";
@@ -18,6 +20,7 @@ export function Settings({ app }: { app: Controller }) {
   const current = useStore(app.store, (s) => s.current);
   const settings = useStore(app.store, (s) => s.settings);
   const stats = useStore(app.store, (s) => s.stats);
+  const perf = useStore(app.store, (s) => s.perf);
   const savedAt = useStore(app.store, (s) => s.savedAt);
   const [withFirmware, setWithFirmware] = useState(true);
   const [confirmErase, setConfirmErase] = useState(false);
@@ -50,7 +53,8 @@ export function Settings({ app }: { app: Controller }) {
                 <div><dt>Compiled blocks</dt><dd>{stats.jitRegions}</dd></div>
               </dl>
             )}
-            {stats && stats.load > 0.9 && (
+            {stats && perf && <PerfDetails app={app} stats={stats} log={perf} />}
+            {stats && stats.load > LOAD_LIMIT && (
               <p class="note warn">This device is struggling to keep up. A lower clock, or a larger audio buffer below, can help.</p>
             )}
             <div class="row">

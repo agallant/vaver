@@ -1,6 +1,6 @@
 import "fake-indexeddb/auto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { BootCancelled, type BootRequest, type Engine, type EngineEvents } from "../engine/engine";
+import { BootCancelled, type BootRequest, type Engine, type EngineEvents, type EngineStats } from "../engine/engine";
 import type { SyxResult } from "../engine/protocol";
 import { fakePackage } from "../firmware/fixtures";
 import { BANK_DATA, bulkDump } from "../firmware/syx";
@@ -153,6 +153,56 @@ describe("Controller: switching firmwares", () => {
     await Promise.all([playA, playB]);
     expect(app.state.current?.id).toBe("b");
     expect(app.state.toast?.tone).not.toBe("error");
+  });
+});
+
+describe("Controller: performance readouts", () => {
+  const sample = (over: Partial<EngineStats> = {}): EngineStats => ({
+    speed: 1, load: 0.4, starved: 0, jitRegions: 1, jitFailed: 0, jitError: "", jitBytes: 0,
+    jitCompileMs: 0, uptimeMs: 1000, halted: false, playing: true, ...over,
+  });
+
+  it("logs the firmware playing, and starts a new log after a switch", async () => {
+    const { app, engine, db } = setup();
+    const a = entry("a", "ha");
+    const b = entry("b", "hb");
+    await addFirmware(app, db, a);
+    await addFirmware(app, db, b);
+    const playA = app.play(a);
+    await nextBoot(engine);
+    engine.boots[0]!.resolve("none");
+    await playA;
+    expect(app.perfReport()).toBeNull();
+    engine.events.stats(sample({ load: 0.4, starved: 2 }));
+    engine.events.stats(sample({ load: 0.6 }));
+    expect(app.state.perf).toMatchObject({ loads: [0.4, 0.6], dropouts: 2, samples: 2 });
+    expect(app.perfReport()).toMatch(/Firmware: a .*\(ha\)/);
+    const playB = app.play(b);
+    await nextBoot(engine, "hb");
+    engine.boots[0]!.resolve("none");
+    await playB;
+    expect(app.state.stats).toBeNull();
+    engine.events.stats(sample({ load: 0.1 }));
+    expect(app.state.perf).toMatchObject({ loads: [0.1], dropouts: 0, samples: 1 });
+  });
+
+  it("saves the report as a file where it cannot be copied", async () => {
+    const { app, engine, db } = setup();
+    const a = entry("a", "ha");
+    await addFirmware(app, db, a);
+    const playA = app.play(a);
+    await nextBoot(engine);
+    engine.boots[0]!.resolve("none");
+    await playA;
+    engine.events.stats(sample());
+    const writeText = vi.fn().mockRejectedValue(new Error("not allowed"));
+    vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText } });
+    const click = vi.fn();
+    vi.stubGlobal("document", { createElement: () => ({ click, remove() {} }), body: { append() {} } });
+    vi.stubGlobal("URL", { createObjectURL: () => "blob:x", revokeObjectURL() {} });
+    await app.copyPerfReport();
+    expect(writeText).toHaveBeenCalledOnce();
+    expect(click).toHaveBeenCalledOnce();
   });
 });
 
