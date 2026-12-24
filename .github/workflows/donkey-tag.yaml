@@ -1,0 +1,50 @@
+# Releases the Donkey firmware when its version changes on main. firmware/donkey/VERSION holds
+# it (X.Y or X.Y.Z): when main has a version with no tag yet, this tags main donkey-vX.Y and
+# starts the release workflow (donkey-release.yaml) on that tag. A tag made with the workflow's
+# own token starts no workflow by itself, so it starts the release with workflow_dispatch, the
+# one event that token can start.
+name: Donkey firmware tag
+
+on:
+  push:
+    branches: [main]
+    paths: [firmware/donkey/VERSION]
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: donkey-tag
+  cancel-in-progress: false
+
+jobs:
+  tag:
+    name: Tag and release
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write # the tag
+      actions: write # starting the release workflow
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Tag the new version and start its release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(tr -d ' \r\n' < firmware/donkey/VERSION)
+          if ! printf '%s' "$version" | grep -Eq '^[0-9]+\.[0-9]+(\.[0-9]+)?$'; then
+            echo "firmware/donkey/VERSION is not X.Y or X.Y.Z: '$version'"
+            exit 1
+          fi
+          tag="donkey-v$version"
+          if gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" >/dev/null 2>&1; then
+            echo "$tag exists already: nothing to release"
+            exit 0
+          fi
+          gh api -X POST "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/tags/$tag" -f sha="$GITHUB_SHA" >/dev/null
+          echo "tagged $GITHUB_SHA $tag"
+          gh workflow run donkey-release.yaml --repo "$GITHUB_REPOSITORY" --ref "$tag"
+          echo "started the release of $tag"
