@@ -138,9 +138,10 @@ export class FrameMeter {
 
   /** Dropouts of the firmware measured, from frames it sent that weren't otherwise measured. */
   addDropouts(n: number): void {
-    this.sum.starved += n;
     // They come from a run already under way, so it is no longer new (a confirmed boot makes the
-    // next one new again).
+    // next one new again); what was pending before it began is the firmware before it.
+    if (this.fresh) this.sum.starved = 0;
+    this.sum.starved += n;
     this.fresh = false;
   }
 

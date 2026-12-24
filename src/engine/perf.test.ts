@@ -201,6 +201,20 @@ describe("FrameMeter and dropouts", () => {
     expect(out.starved).toBe(3);
   });
 
+  it("drops the firmware before's pending dropouts when the run it started is told of its own", () => {
+    const meter = new FrameMeter();
+    meter.frame(0, f(0));
+    meter.restart(false);
+    meter.addDropouts(3); // the firmware before, still pending when the new one booted
+    meter.restart(true);
+    meter.addDropouts(2); // the new run's, while a boot over it was pending
+    meter.restart(false); // that boot failed
+    meter.frame(500, f(1));
+    let out = null;
+    for (let t = 600; !out; t += 100) out = meter.frame(t, f(0));
+    expect(out.starved).toBe(3);
+  });
+
   it("counts dropouts from frames it was told of but didn't measure", () => {
     const meter = new FrameMeter();
     meter.frame(0, f(0));
