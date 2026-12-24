@@ -42,6 +42,7 @@ void app_render(int32_t *lr, uint32_t n, uint32_t master_q12)
     if (panic_now) {
         panic_now = 0;
         dk_panic(&eng);
+        q_tail = q_head;                              /* and the keys still queued: none starts a note */
     }
     if (sound_new) {
         sound_new = 0;
@@ -93,10 +94,13 @@ static const dk_patch *slot_sound(uint32_t k)
 
 static void sound_pick(uint32_t k)
 {
+    uint32_t f;
     set.preset = (uint8_t)(k % DK_PRESETS);
+    f = plat_lock();                                  /* the render loads the sound: never a half-copied one */
     sound = *slot_sound(set.preset);
     sound.name[sizeof sound.name - 1] = 0;
     sound_new = 1;
+    plat_unlock(f);
     dirty = 0;
 }
 
@@ -115,12 +119,17 @@ static void store_load(void)
 
 static int store_save(void)                           /* the sound into its slot, and which one plays */
 {
+    dk_patch was = mine.p[set.preset];
+    uint16_t saved = mine.saved;
     mine.magic = PAT_MAGIC;
     mine.size = sizeof(dk_patch);
     mine.p[set.preset] = sound;
     mine.saved |= (uint16_t)(1u << set.preset);
-    if (plat_store_save(OBJ_PATCHES, &mine, sizeof mine) != 0)
+    if (plat_store_save(OBJ_PATCHES, &mine, sizeof mine) != 0) {
+        mine.p[set.preset] = was;                     /* not saved: the slot keeps what flash has */
+        mine.saved = saved;
         return -1;
+    }
     return plat_store_save(OBJ_SETTINGS, &set, sizeof set);
 }
 

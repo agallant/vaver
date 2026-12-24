@@ -21,5 +21,5 @@ jobs:
       attestations: write
     with:
       build: firmware/donkey/build.sh --release "${GITHUB_REF_NAME#donkey-v}"
-      packages: firmware/donkey/app/build/*.fwsc
+      packages: firmware/donkey/app/build/*.fwsc firmware/donkey/app/build/firmware.json
       test: sh firmware/donkey/tests/run.sh

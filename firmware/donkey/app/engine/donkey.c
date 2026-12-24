@@ -116,8 +116,19 @@ void dk_init(dk_engine *e, float sample_rate, void *pool, uint32_t pool_bytes)
     dk_load(e, &DK_PRESET[0]);
 }
 
+static void release_all(dk_engine *e)
+{
+    for (int i = 0; i < DK_VOICES; i++) {
+        e->v[i].held = e->v[i].sustained = 0;
+        env_release(&e->v[i].amp);
+        env_release(&e->v[i].mod);
+    }
+    e->nstack = 0;
+}
+
 void dk_load(dk_engine *e, const dk_patch *p)
 {
+    uint8_t was = e->p.mode;
     e->p = *p;
     if (e->p.osc[0].table >= DK_TABLES)
         e->p.osc[0].table = 0;
@@ -127,6 +138,8 @@ void dk_load(dk_engine *e, const dk_patch *p)
         e->p.filter = DK_FILT_LP12;
     if (e->p.mode >= DK_MODES)
         e->p.mode = DK_POLY;
+    if (e->p.mode != was)             /* poly's voices and mono's one don't carry over: release what sounds */
+        release_all(e);
 }
 
 void dk_panic(dk_engine *e)
@@ -141,6 +154,7 @@ void dk_panic(dk_engine *e)
     }
     e->nstack = 0;
     e->sustain = 0;
+    e->lp_l = e->lp_r = 0.0f;
     if (e->dl) {
         zero(e->dl, 2u * e->dlen * (uint32_t)sizeof(int16_t));
         zero(e->cl, 2u * e->clen * (uint32_t)sizeof(float));
@@ -322,13 +336,11 @@ void dk_midi(dk_engine *e, uint8_t status, uint8_t d1, uint8_t d2)
             e->wheel = (float)(d2 & 0x7F) / 127.0f;
         else if (d1 == 64)
             sustain_set(e, d2 >= 64);
-        else if (d1 == 120 || d1 == 123)   /* all sound off, all notes off */
-            for (int i = 0; i < DK_VOICES; i++) {
-                e->v[i].held = e->v[i].sustained = 0;
-                env_release(&e->v[i].amp);
-                env_release(&e->v[i].mod);
-                e->nstack = 0;
-            }
+        else if (d1 == 123)                /* all notes off: their releases */
+            release_all(e);
+        else if (d1 == 120)                /* all sound off: a fast fade (a click-free cut) */
+            while (dk_shed(e))
+                ;
         break;
     case 0xD0:
         e->pressure = (float)(d1 & 0x7F) / 127.0f;

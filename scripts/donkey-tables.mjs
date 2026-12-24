@@ -187,9 +187,10 @@ export function build() {
         }
         return out;
       });
-      // one gain for the frame, from its fullest level, so levels match in loudness
+      // one gain for the frame, so levels match in loudness, from its loudest level: with fewer
+      // harmonics a level can peak higher than the full one (Gibbs), and a clipped level aliases
       let peak = 0;
-      for (const v of levels[0]) peak = Math.max(peak, Math.abs(v));
+      for (const lv of levels) for (const v of lv) peak = Math.max(peak, Math.abs(v));
       const g = peak > 0 ? 0.98 / peak : 0;
       for (const lv of levels) for (let n = 0; n < SIZE; n++) lv[n] *= g;
       return levels;

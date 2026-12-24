@@ -245,6 +245,57 @@ static void test_mono(void)
     CHECK(dk_voices_playing(&eng) == 0, "legato: released");
 }
 
+static void test_mode_change(void)
+{
+    /* a chord, then a mono sound: letting go of the keys lets go of every voice */
+    dk_patch p = plain(), mono = plain();
+    mono.mode = DK_MONO;
+    fresh(&p);
+    dk_note_on(&eng, 60, 100);
+    dk_note_on(&eng, 64, 100);
+    render(512);
+    dk_load(&eng, &mono);
+    dk_note_off(&eng, 60);
+    dk_note_off(&eng, 64);
+    render(22050);
+    CHECK(dk_voices_playing(&eng) == 0, "a new voice mode: the chord's voices end (%d playing)",
+          dk_voices_playing(&eng));
+    /* the same mode: a held note goes on with the new sound */
+    dk_note_on(&eng, 60, 100);
+    render(512);
+    dk_load(&eng, &mono);
+    render(4410);
+    CHECK(eng.v[0].held && eng.v[0].note == 60, "the same voice mode: the held note goes on");
+}
+
+static void test_all_off(void)
+{
+    /* all notes off releases (a long release still sounds); all sound off silences within milliseconds */
+    dk_patch p = plain();
+    p.amp.r = 4.0f;
+    fresh(&p);
+    dk_note_on(&eng, 60, 100);
+    dk_note_on(&eng, 67, 100);
+    render(512);
+    dk_midi(&eng, 0xB0, 123, 0);
+    render(4410);
+    CHECK(dk_voices_playing(&eng) == 2, "all notes off: the voices release (%d playing)", dk_voices_playing(&eng));
+    dk_midi(&eng, 0xB0, 120, 0);
+    render(1024);
+    CHECK(dk_voices_playing(&eng) == 0, "all sound off: silent within 25 ms (%d playing)", dk_voices_playing(&eng));
+    /* panic stops the delay's echoes too */
+    p = plain();
+    p.delay_mix = 1.0f;
+    p.delay_fb = 0.9f;
+    fresh(&p);
+    dk_note_on(&eng, 60, 100);
+    render(8820);
+    dk_panic(&eng);
+    render(44100);
+    level m = measure(L, 44100);
+    CHECK(m.peak == 0.0, "panic: no echo afterwards (peak %g)", m.peak);
+}
+
 static void test_sustain(void)
 {
     dk_patch p = plain();
@@ -307,18 +358,21 @@ static void test_presets(void)
 
 static void test_tables(void)
 {
-    /* every frame's fullest level comes close to full scale, and no level is empty */
+    /* every frame comes close to full scale at its loudest level, no level clips (a clipped level has
+       harmonics it shouldn't, which alias), and no level is empty */
     for (int t = 0; t < DK_TABLES; t++)
         for (int f = 0; f < DK_FRAMES; f++) {
             int peak = 0, any = 0;
-            for (int i = 0; i < DK_SIZE; i++) {
-                int v = abs(DK_WAVES[t][f][0][i]);
-                if (v > peak)
-                    peak = v;
-            }
+            for (int l = 0; l < DK_LEVELS; l++)
+                for (int i = 0; i < DK_SIZE; i++) {
+                    int v = abs(DK_WAVES[t][f][l][i]);
+                    if (v > peak)
+                        peak = v;
+                }
             for (int i = 0; i < DK_SIZE; i++)
                 any |= DK_WAVES[t][f][DK_LEVELS - 1][i] != 0;
-            CHECK(peak > 30000 && peak <= 32767, "%s frame %d: normalised (peak %d)", DK_TABLE_NAME[t], f, peak);
+            CHECK(peak > 30000 && peak < 32767, "%s frame %d: normalised, unclipped (peak %d)", DK_TABLE_NAME[t], f,
+                  peak);
             CHECK(any, "%s frame %d: its last level isn't empty", DK_TABLE_NAME[t], f);
         }
 }
@@ -347,6 +401,8 @@ int main(void)
     test_stealing();
     test_shed();
     test_mono();
+    test_mode_change();
+    test_all_off();
     test_sustain();
     test_presets();
     test_tables();

@@ -10,4 +10,10 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 [ -f "$HERE/base/tools/build.py" ] || git -C "$HERE" submodule update --init --recursive base
 node "$HERE/../../scripts/donkey-tables.mjs"
 cd "$HERE"
-exec python3 base/tools/build.py app "$@"
+python3 base/tools/build.py app "$@"
+# fm1-base writes firmware.json's screenshot relative to this folder (the one that holds app/); hubs
+# read it from the repository's root, where Donkey's folder is firmware/donkey.
+for f in app/build/firmware.json firmware.json; do
+    [ ! -f "$f" ] || sed -i.bak '\|"screenshot": "firmware/donkey/|!s|^\(  "screenshot": "\)|\1firmware/donkey/|' "$f" && rm -f "$f.bak"
+done
+exit 0

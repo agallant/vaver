@@ -1,5 +1,6 @@
 import { defineConfig } from "vitest/config";
 import { VitePWA } from "vite-plugin-pwa";
+import { fileURLToPath } from "node:url";
 
 // BASE_PATH comes from CI ("/vaver/", "/vaver/pr-preview/pr-N/"); "/" locally.
 const base = normalizeBase(process.env.BASE_PATH);
@@ -20,7 +21,7 @@ export default defineConfig({
   },
   // The app's one page: fm1-base (firmware/donkey/base) has pages of its own, which are not Vaver's.
   optimizeDeps: { entries: ["index.html"] },
-  server: { watch: { ignored: ["**/firmware/**"] } },
+  server: { watch: { ignored: [fileURLToPath(new URL("./firmware/", import.meta.url)) + "**"] } },
   build: {
     target: "es2022",
     // The emulator core is a WebAssembly file of its own; nothing else is large.

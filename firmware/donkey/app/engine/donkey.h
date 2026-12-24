@@ -110,7 +110,7 @@ typedef struct {
 #define DK_POOL_BYTES (2u * 32768u * sizeof(int16_t) + 2u * 1024u * sizeof(float))
 
 void dk_init(dk_engine *e, float sample_rate, void *pool, uint32_t pool_bytes);
-void dk_load(dk_engine *e, const dk_patch *p);     /* a new sound; held notes go on with it */
+void dk_load(dk_engine *e, const dk_patch *p);     /* a new sound; held notes go on with it (a new voice mode releases them) */
 void dk_note_on(dk_engine *e, int note, int velocity);
 void dk_note_off(dk_engine *e, int note);
 void dk_midi(dk_engine *e, uint8_t status, uint8_t d1, uint8_t d2);   /* one message, any channel */
