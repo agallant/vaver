@@ -479,7 +479,12 @@ export class Engine {
     const s = this.session;
     switch (m.type) {
       case "frame": {
-        if (!s || m.seq !== s.seq) return;
+        if (!s || m.seq !== s.seq) {
+          // The firmware running while a boot is pending: not shown, but its dropouts still count
+          // should the boot fail and it go on.
+          if (m.seq === this.confirmed?.seq) this.meter.addDropouts(m.starved);
+          return;
+        }
         for (const l of this.frameListeners) l(m);
         this.accumulate(m);
         return;

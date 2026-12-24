@@ -58,6 +58,13 @@ describe("performance log", () => {
     expect(log!.ms).toBe(40_000);
   });
 
+  it("drops seconds that ended more than a minute ago, even with nothing to replace them", () => {
+    const first = addSample(null, stats({ at: 1000 }));
+    const later = addSample(first, stats({ at: 122_000 }));
+    expect(later.points).toHaveLength(1);
+    expect(later.points[0]!.end).toBe(122_000);
+  });
+
   it("starts again for a new run, and goes on for the same one", () => {
     const first = addSample(addSample(null, stats({ starved: 2 })), stats());
     expect(addSample(first, stats()).dropouts).toBe(2);
@@ -96,13 +103,14 @@ describe("performance log", () => {
 describe("FrameMeter", () => {
   const f = (busy: number, emulated = 33, starved = 0) => ({ busy, emulated, starved });
 
-  it("starts measuring at the first frame after a restart, leaving out what came before", () => {
+  it("starts measuring at the first frame after a restart, leaving out its timing", () => {
     const meter = new FrameMeter();
-    // Handled late: the frame's figures are from before the restart (a boot), and are dropped.
+    // The first frame's timing reaches back before the start (a boot) and is dropped; its
+    // dropouts are the new run's own and count.
     expect(meter.frame(5_000, f(900, 900, 4))).toBeNull();
     let out = null;
     for (let t = 5_100; !out; t += 100) out = meter.frame(t, f(50, 100));
-    expect(out).toMatchObject({ ms: 1000, busy: 500, emulated: 1000, starved: 0 });
+    expect(out).toMatchObject({ ms: 1000, busy: 500, emulated: 1000, starved: 4 });
   });
 
   it("starts again after a gap, such as audio suspended while hidden, keeping its dropouts", () => {
@@ -124,7 +132,7 @@ describe("FrameMeter", () => {
     expect(meter.frame(600, f(999, 999, 9))).toBeNull();
     let out = null;
     for (let t = 700; !out; t += 100) out = meter.frame(t, f(10, 100));
-    expect(out).toMatchObject({ ms: 1000, busy: 100, emulated: 1000, starved: 0 });
+    expect(out).toMatchObject({ ms: 1000, busy: 100, emulated: 1000, starved: 9 });
   });
 });
 
@@ -166,6 +174,29 @@ describe("FrameMeter and dropouts", () => {
       return out.starved;
     };
     expect(run(false)).toBe(4);
-    expect(run(true)).toBe(0);
+    expect(run(true)).toBe(1);
+  });
+
+  it("keeps a new run new when another restart comes before its first frame", () => {
+    const meter = new FrameMeter();
+    meter.frame(0, f(0));
+    meter.frame(100, f(3));
+    meter.restart(true);
+    meter.restart(false);
+    meter.frame(200, f(1));
+    let out = null;
+    for (let t = 300; !out; t += 100) out = meter.frame(t, f(0));
+    expect(out.starved).toBe(1);
+  });
+
+  it("counts dropouts from frames it was told of but didn't measure", () => {
+    const meter = new FrameMeter();
+    meter.frame(0, f(0));
+    meter.restart(false);
+    meter.addDropouts(2);
+    meter.frame(500, f(1));
+    let out = null;
+    for (let t = 600; !out; t += 100) out = meter.frame(t, f(0));
+    expect(out.starved).toBe(3);
   });
 });

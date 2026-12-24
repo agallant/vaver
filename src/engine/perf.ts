@@ -39,7 +39,9 @@ export function addSample(log: PerfLog | null, s: EngineStats): PerfLog {
   points.push({ load: s.load, ms: s.interval, end: s.at });
   // Keep a minute by the clock, gaps included (a hidden page): drop the oldest while what is left
   // still reaches a minute back.
-  while (points.length > 1 && s.at - (points[1]!.end - points[1]!.ms) >= HISTORY_MS) points.shift();
+  const cutoff = s.at - HISTORY_MS;
+  // Gone: the oldest ended before the minute, or the next one already reaches back that far.
+  while (points.length > 1 && (points[0]!.end <= cutoff || points[1]!.end - points[1]!.ms <= cutoff)) points.shift();
   return {
     run: s.run,
     points,
@@ -112,9 +114,9 @@ export interface Measured {
  * Sums the worklet's frames into stretches of at least a second, timed by the audio thread's clock
  * (the frame's `at`), so frames that queued up while the page was busy still count the time they
  * took. A frame's figures cover the time since the frame before it, so a stretch starts at a frame,
- * never at some other moment: the first frame after a restart only marks the start (whatever it
- * carries is from before, such as a boot), and so does the first after a long gap (the audio
- * suspended while hidden, or the audio thread stalled). Dropouts are never dropped this way, only
+ * never at some other moment: the first frame after a restart only marks the start (its timing
+ * is from before, such as a boot), and so does the first after a long gap (the audio suspended
+ * while hidden, or the audio thread stalled). Dropouts are never dropped this way, only
  * when a new run starts.
  */
 export class FrameMeter {
@@ -130,7 +132,13 @@ export class FrameMeter {
    */
   restart(fresh: boolean): void {
     this.marking = true;
-    this.fresh = fresh;
+    // A new run not yet measured stays new, whatever restarts come before its first frame.
+    this.fresh ||= fresh;
+  }
+
+  /** Dropouts of the firmware measured, from frames it sent that weren't otherwise measured. */
+  addDropouts(n: number): void {
+    this.sum.starved += n;
   }
 
   /** Adds a frame the audio thread sent at `t` ms; returns the stretch once it is a second long. */
@@ -138,7 +146,9 @@ export class FrameMeter {
     const gap = t - this.last;
     this.last = t;
     if (this.marking || gap > FRAME_GAP_MS) {
-      const starved = this.marking && this.fresh ? 0 : this.sum.starved + m.starved;
+      // Only the timing of the marking frame is dropped: its dropouts are the run's own (the audio
+      // thread counts them afresh at a boot). What came before a new run is dropped.
+      const starved = (this.marking && this.fresh ? 0 : this.sum.starved) + m.starved;
       this.sum = { busy: 0, emulated: 0, starved };
       this.started = t;
       this.marking = false;
