@@ -189,6 +189,18 @@ describe("FrameMeter and dropouts", () => {
     expect(out.starved).toBe(1);
   });
 
+  it("keeps dropouts of a running firmware it was told of, even after a fresh restart", () => {
+    const meter = new FrameMeter();
+    meter.restart(true);
+    // A run started, then a boot over it failed before its first frame was measured.
+    meter.addDropouts(2);
+    meter.restart(false);
+    meter.frame(0, f(1));
+    let out = null;
+    for (let t = 100; !out; t += 100) out = meter.frame(t, f(0));
+    expect(out.starved).toBe(3);
+  });
+
   it("counts dropouts from frames it was told of but didn't measure", () => {
     const meter = new FrameMeter();
     meter.frame(0, f(0));

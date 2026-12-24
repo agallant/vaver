@@ -139,6 +139,9 @@ export class FrameMeter {
   /** Dropouts of the firmware measured, from frames it sent that weren't otherwise measured. */
   addDropouts(n: number): void {
     this.sum.starved += n;
+    // They come from a run already under way, so it is no longer new (a confirmed boot makes the
+    // next one new again).
+    this.fresh = false;
   }
 
   /** Adds a frame the audio thread sent at `t` ms; returns the stretch once it is a second long. */
