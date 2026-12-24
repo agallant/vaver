@@ -1,21 +1,7 @@
 import { useEffect, useRef } from "preact/hooks";
 import type { Engine } from "../engine/engine";
+import { rgb565Palette } from "../engine/lcd";
 import { LCD_SIZE } from "../engine/protocol";
-
-let palette: Uint32Array | null = null;
-
-/** RGB565 to the canvas's RGBA bytes (little-endian words), for every colour at once. */
-export function rgb565Palette(): Uint32Array {
-  if (palette) return palette;
-  palette = new Uint32Array(65536);
-  for (let p = 0; p < 65536; p++) {
-    const r = ((p >> 11) & 0x1f) * 255 / 31;
-    const g = ((p >> 5) & 0x3f) * 255 / 63;
-    const b = (p & 0x1f) * 255 / 31;
-    palette[p] = 0xff000000 | (Math.round(b) << 16) | (Math.round(g) << 8) | Math.round(r);
-  }
-  return palette;
-}
 
 interface Props {
   engine: Engine;

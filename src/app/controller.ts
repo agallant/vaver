@@ -1,7 +1,8 @@
 // What the app does, apart from how it looks: the firmware library, booting, saving, and the
 // state the screens draw.
 import { BootCancelled, Engine, type EngineEvents, type EngineState, type EngineStats } from "../engine/engine";
-import type { SyxResult } from "../engine/protocol";
+import { LCD_SIZE, type SyxResult } from "../engine/protocol";
+import { dataUrlBytes, screenPixels } from "../engine/lcd";
 import { addSample, perfReport, type PerfLog } from "../engine/perf";
 import {
   fetchHubCatalog, loadBundledCatalog, mergeHub, minMhzFor,
@@ -1392,6 +1393,51 @@ export class Controller {
   /** Download a bank as a standard .syx bulk dump. */
   exportBank(bank: BankRecord): void {
     downloadFile(new Blob([bulkDump(bank.data) as Uint8Array<ArrayBuffer>], { type: "application/octet-stream" }), `${fileStem(bank.name)}.syx`);
+  }
+
+  /**
+   * Save the firmware's screen as a PNG, three times its size with sharp pixels. On a phone or
+   * tablet it goes to the share sheet (made at once, while the tap still counts as one).
+   */
+  screenshot(): void {
+    // While a switch is on its way, the screen may still be the firmware's before it, under the
+    // new one's name: it waits until the switch has started or given up.
+    if (this.starting) {
+      this.toast("The firmware is still starting: try again in a moment.", "error");
+      return;
+    }
+    const lcd = this.engine.screen;
+    const current = this.state.current;
+    if (!lcd || !current || this.engine.booted?.hash !== current.hash) {
+      this.toast("There is no screen to capture yet.", "error");
+      return;
+    }
+    const scale = 3;
+    const size = LCD_SIZE * scale;
+    const canvas = document.createElement("canvas");
+    canvas.width = canvas.height = size;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) {
+      this.toast("This browser couldn't draw the screenshot.", "error");
+      return;
+    }
+    ctx.putImageData(new ImageData(screenPixels(lcd, scale), size, size), 0, 0);
+    const stamp = new Date().toISOString().slice(0, 19).replace(/[T:]/g, "-");
+    const name = `${fileStem(current.name)}-${stamp}.png`;
+    const file = new File([dataUrlBytes(canvas.toDataURL("image/png"))], name, { type: "image/png" });
+    const touch = globalThis.matchMedia?.("(pointer: coarse)").matches ?? false;
+    const save = () => {
+      downloadFile(file, name);
+      this.toast(`Screenshot saved as ${name}.`);
+    };
+    if (touch && navigator.canShare?.({ files: [file] })) {
+      // Closing the share sheet is a choice, not a failure: only a failure falls back to a download.
+      navigator.share({ files: [file], title: name }).catch((e: unknown) => {
+        if (!(e instanceof DOMException && e.name === "AbortError")) save();
+      });
+    } else {
+      save();
+    }
   }
 
   /** The performance report for the firmware playing, or null before its first second. */

@@ -14,6 +14,7 @@ class FakeEngine {
   running: { hash: string; name: string; mhz: number } | null = null;
   booted: { hash: string; name: string; mhz: number } | null = null;
   saves = 0;
+  screen: Uint16Array | null = null;
   /** What the firmware's flash holds when it is saved. */
   snapshot: Sector[] = [];
   constructor(readonly events: EngineEvents) {}
@@ -226,6 +227,101 @@ describe("Controller: performance readouts", () => {
     expect(writeText).toHaveBeenCalledOnce();
     expect(click).toHaveBeenCalledOnce();
     expect(app.state.toast?.text).toMatch(/saved as vaver-performance\.txt/);
+  });
+});
+
+describe("Controller: screenshots", () => {
+  /** Plays firmware "a" with a red screen, catching what is drawn and downloaded. */
+  async function screenshotSetup() {
+    const { app, engine, db } = setup();
+    const a = entry("a", "ha");
+    await addFirmware(app, db, a);
+    const playing = app.play(a);
+    await nextBoot(engine);
+    engine.boots[0]!.resolve("none");
+    await playing;
+    const drawn: { width: number; data: Uint8ClampedArray }[] = [];
+    const saved: { download: string; href: string }[] = [];
+    vi.stubGlobal("ImageData", class { constructor(readonly data: Uint8ClampedArray, readonly width: number) {} });
+    vi.stubGlobal("URL", { createObjectURL: () => "blob:x", revokeObjectURL() {} });
+    vi.stubGlobal("document", {
+      body: { append() {} },
+      createElement: (tag: string) => tag === "canvas"
+        ? { getContext: () => ({ putImageData: (img: { width: number; data: Uint8ClampedArray }) => drawn.push(img) }), toDataURL: () => "data:image/png;base64,iVBORw==" }
+        : (() => { const link = { download: "", href: "", click() {}, remove() {} }; saved.push(link); return link; })(),
+    });
+    return { app, engine, db, drawn, saved };
+  }
+
+  /** A phone whose share sheet ends with `outcome`. */
+  function phone(outcome: () => Promise<void>) {
+    const share = vi.fn((_data: ShareData) => outcome());
+    vi.stubGlobal("matchMedia", (q: string) => ({ matches: q === "(pointer: coarse)" }));
+    vi.stubGlobal("navigator", { ...navigator, canShare: () => true, share });
+    return share;
+  }
+
+  it("saves the screen as a PNG named after the firmware, or says there is none yet", async () => {
+    const { app, engine, drawn, saved } = await screenshotSetup();
+    app.screenshot();
+    expect(app.state.toast?.text).toMatch(/no screen to capture/);
+    expect(saved).toHaveLength(0);
+    engine.screen = new Uint16Array(240 * 240).fill(0xf800);
+    app.screenshot();
+    expect(drawn[0]!.width).toBe(720);
+    expect(Array.from(drawn[0]!.data.subarray(0, 4))).toEqual([255, 0, 0, 255]);
+    expect(saved[0]!.download).toMatch(/^a-\d{4}-\d\d-\d\d-\d\d-\d\d-\d\d\.png$/);
+    expect(app.state.toast?.text).toMatch(/Screenshot saved as a-/);
+  });
+
+  it("hands it to a phone's share sheet, and downloads it only if sharing fails", async () => {
+    const { app, engine, saved } = await screenshotSetup();
+    engine.screen = new Uint16Array(240 * 240);
+    const share = phone(() => Promise.resolve());
+    app.screenshot();
+    await Promise.resolve();
+    expect(share).toHaveBeenCalledOnce();
+    expect(share.mock.calls[0]![0].files![0]!.name).toMatch(/^a-.*\.png$/);
+    expect(saved).toHaveLength(0);
+
+    phone(() => Promise.reject(new DOMException("closed", "AbortError")));
+    app.screenshot();
+    await new Promise((r) => setTimeout(r));
+    expect(saved).toHaveLength(0);
+
+    phone(() => Promise.reject(new DOMException("denied", "NotAllowedError")));
+    app.screenshot();
+    await new Promise((r) => setTimeout(r));
+    expect(saved).toHaveLength(1);
+    expect(app.state.toast?.text).toMatch(/Screenshot saved as a-/);
+  });
+
+  it("waits for a switch to start or give up, so the screen is never saved under the wrong name", async () => {
+    const { app, engine, db, saved } = await screenshotSetup();
+    const b = entry("b", "hb");
+    await addFirmware(app, db, b);
+    engine.screen = new Uint16Array(240 * 240);
+    const playB = app.play(b);
+    await nextBoot(engine, "hb");
+    expect(app.state.current?.id).toBe("b");
+    app.screenshot();
+    expect(app.state.toast?.text).toMatch(/still starting/);
+    expect(saved).toHaveLength(0);
+    // The switch fails and A plays on: its screen is A's again.
+    engine.boots.splice(0)[0]!.reject(new Error("It crashed at start."));
+    await playB;
+    expect(app.state.current?.id).toBe("a");
+    app.screenshot();
+    expect(saved[0]!.download).toMatch(/^a-/);
+  });
+
+  it("says so when the browser can't draw it", async () => {
+    const { app, engine, saved } = await screenshotSetup();
+    engine.screen = new Uint16Array(240 * 240);
+    vi.stubGlobal("document", { createElement: () => ({ getContext: () => null }) });
+    app.screenshot();
+    expect(app.state.toast).toMatchObject({ text: expect.stringMatching(/couldn't draw/) });
+    expect(saved).toHaveLength(0);
   });
 });
 

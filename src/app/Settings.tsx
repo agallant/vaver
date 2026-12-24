@@ -59,6 +59,7 @@ export function Settings({ app }: { app: Controller }) {
             )}
             <div class="row">
               <button type="button" class="button ghost" onClick={() => void app.restart()}>Restart firmware</button>
+              <button type="button" class="button ghost" onClick={() => app.screenshot()}>Save screenshot</button>
             </div>
           </>
         ) : (
