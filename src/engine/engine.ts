@@ -109,9 +109,10 @@ export class Engine {
   private frameListeners = new Set<FrameListener>();
 
   /**
-   * The screen of the firmware shown, for screenshots: null while a boot has drawn nothing yet,
-   * so one firmware's screen is never saved under another's name. (The worklet sends the whole
-   * screen with the first frame of every boot, and again when it goes back to the one before.)
+   * The screen of this engine's current session, for screenshots: null while its boot has drawn
+   * nothing yet. (The worklet sends the whole screen with the first frame of every boot, and again
+   * when it goes back to the one before.) The session changes only once a boot is under way, so
+   * callers naming a firmware also check that it is the one running.
    */
   get screen(): Uint16Array | null {
     return this.drawn && this.drawn.seq === this.session?.seq ? this.drawn.lcd : null;

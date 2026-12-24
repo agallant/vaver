@@ -250,7 +250,7 @@ describe("Controller: screenshots", () => {
         ? { getContext: () => ({ putImageData: (img: { width: number; data: Uint8ClampedArray }) => drawn.push(img) }), toDataURL: () => "data:image/png;base64,iVBORw==" }
         : (() => { const link = { download: "", href: "", click() {}, remove() {} }; saved.push(link); return link; })(),
     });
-    return { app, engine, drawn, saved };
+    return { app, engine, db, drawn, saved };
   }
 
   /** A phone whose share sheet ends with `outcome`. */
@@ -294,6 +294,25 @@ describe("Controller: screenshots", () => {
     await new Promise((r) => setTimeout(r));
     expect(saved).toHaveLength(1);
     expect(app.state.toast?.text).toMatch(/Screenshot saved as a-/);
+  });
+
+  it("waits for a switch to start or give up, so the screen is never saved under the wrong name", async () => {
+    const { app, engine, db, saved } = await screenshotSetup();
+    const b = entry("b", "hb");
+    await addFirmware(app, db, b);
+    engine.screen = new Uint16Array(240 * 240);
+    const playB = app.play(b);
+    await nextBoot(engine, "hb");
+    expect(app.state.current?.id).toBe("b");
+    app.screenshot();
+    expect(app.state.toast?.text).toMatch(/still starting/);
+    expect(saved).toHaveLength(0);
+    // The switch fails and A plays on: its screen is A's again.
+    engine.boots.splice(0)[0]!.reject(new Error("It crashed at start."));
+    await playB;
+    expect(app.state.current?.id).toBe("a");
+    app.screenshot();
+    expect(saved[0]!.download).toMatch(/^a-/);
   });
 
   it("says so when the browser can't draw it", async () => {

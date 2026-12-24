@@ -1400,9 +1400,15 @@ export class Controller {
    * tablet it goes to the share sheet (made at once, while the tap still counts as one).
    */
   screenshot(): void {
+    // While a switch is on its way, the screen may still be the firmware's before it, under the
+    // new one's name: it waits until the switch has started or given up.
+    if (this.starting) {
+      this.toast("The firmware is still starting: try again in a moment.", "error");
+      return;
+    }
     const lcd = this.engine.screen;
     const current = this.state.current;
-    if (!lcd || !current) {
+    if (!lcd || !current || this.engine.booted?.hash !== current.hash) {
       this.toast("There is no screen to capture yet.", "error");
       return;
     }
