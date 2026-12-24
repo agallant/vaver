@@ -222,8 +222,8 @@ export class Controller {
       saved: (hash, sectors) => this.persist(hash, sectors),
       // Also when the switch that started the failed boot has already been overtaken.
       restored: () => this.reconcile(),
-      // A switch clears the stats, so the first sample after one starts a new log.
-      stats: (stats) => this.store.set({ stats, perf: addSample(this.state.stats ? this.state.perf : null, stats) }),
+      // A new run (a new boot) starts a new log; a firmware restored after a failed switch goes on.
+      stats: (stats) => this.store.set({ stats, perf: addSample(this.state.perf, stats) }),
       recordingEnds: (reason) => void this.stopRecording(reason),
     });
     this.midi = new MidiIn((bytes) => this.engine.midi(bytes));
@@ -1404,7 +1404,7 @@ export class Controller {
       mhz: current.mhz,
       build: `${__BUILD_LABEL__} ${__BUILD_SHA__.slice(0, 7)}`,
       device: navigator.userAgent,
-      latency: settings.latency,
+      latency: this.engine.latency ?? settings.latency,
     }, stats, perf);
   }
 
@@ -1417,6 +1417,7 @@ export class Controller {
       this.toast("Performance report copied.", "info");
     } catch {
       downloadFile(new Blob([text], { type: "text/plain" }), "vaver-performance.txt");
+      this.toast("Copying isn't allowed here, so the report was saved as vaver-performance.txt.");
     }
   }
 

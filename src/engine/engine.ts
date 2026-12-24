@@ -16,6 +16,10 @@ export interface BootRequest {
 }
 
 export interface EngineStats {
+  /** Which run of a firmware these are from: a new boot is a new run, one restored after a failed switch is not. */
+  run: number;
+  /** The wall-clock milliseconds these figures cover (about a second). */
+  interval: number;
   /** Emulated time per wall-clock time, over the last second (1 = real time). */
   speed: number;
   /** Share of the audio thread's time spent emulating (above ~0.9 the sound breaks up). */
@@ -95,6 +99,8 @@ export class Engine {
    * boot overtook can still finish before the worklet sees the newer one, and then it runs.
    */
   private sent = new Map<number, Session>();
+  /** The audio buffer setting the sound runs with (a changed setting applies at the next visit). */
+  latency: string | null = null;
   private frameListeners = new Set<FrameListener>();
   private releaseListeners = new Set<() => void>();
   private down = new Uint8Array(LED_COUNT);
@@ -169,6 +175,7 @@ export class Engine {
         latencyHint = (localStorage.getItem("vaver.latency") as AudioContextLatencyCategory | null) ?? "interactive";
       } catch { /* storage blocked: keep the default */ }
       this.ctx = new AudioContext({ sampleRate: 44100, latencyHint });
+      this.latency = latencyHint;
     }
     const resumed = this.ctx.state === "running" ? Promise.resolve() : this.ctx.resume();
     // One setup for every caller, so two quick taps do not make two worklets.
@@ -225,7 +232,7 @@ export class Engine {
       const seq = ++this.seq;
       this.session = { seq, hash: req.hash, name: req.name, mhz: req.mhz, base: null };
       this.sent.set(seq, this.session);
-      this.statWindow = { started: performance.now(), busy: 0, emulated: 0, starved: 0 };
+      this.resetStats();
       this.setState("booting");
       const pkg = req.bytes.slice().buffer;
       const sectors = req.sectors.length ? packSectors(req.sectors).buffer : null;
@@ -250,7 +257,10 @@ export class Engine {
       // With a firmware still running, the failure is the caller's to report; it goes on running.
       if (this.session) this.setState("running");
       else this.setState("error", message);
-      if (replaced) this.events.restored();
+      if (replaced) {
+        this.resetStats();
+        this.events.restored();
+      }
       throw error instanceof Error ? error : new Error(message);
     }
   }
@@ -479,6 +489,8 @@ export class Engine {
         if (booted) {
           booted.base = m.base;
           this.confirmed = booted;
+          // Boot time is not the firmware's running time.
+          if (booted === this.session) this.resetStats();
           for (const seq of this.sent.keys()) if (seq <= m.seq) this.sent.delete(seq);
         }
         this.bootWaiters.get(m.seq)?.resolve(m.syx);
@@ -490,7 +502,7 @@ export class Engine {
       case "cancelled": {
         this.cancelled.delete(m.seq);
         // The worklet went back to a firmware, its statistics window starting afresh: so does this.
-        if (m.restored !== null) this.statWindow = { started: performance.now(), busy: 0, emulated: 0, starved: 0 };
+        if (m.restored !== null) this.resetStats();
         // Nothing to go back to: the worklet runs nothing now.
         if (m.restored === null && this.confirmed === null && this.session === null) this.setState("idle");
         return;
@@ -547,9 +559,16 @@ export class Engine {
       jitBytes: m.jit.bytes,
       jitCompileMs: m.jit.compileMs,
       uptimeMs: m.ms,
+      run: this.session?.seq ?? 0,
+      interval: elapsed,
       halted: m.halted,
       playing: m.playing,
     });
     this.statWindow = { started: t, busy: 0, emulated: 0, starved: 0 };
+  }
+
+  /** Start measuring afresh: the firmware measured has just started, or started again. */
+  private resetStats(): void {
+    this.statWindow = { started: performance.now(), busy: 0, emulated: 0, starved: 0 };
   }
 }

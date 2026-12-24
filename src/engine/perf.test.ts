@@ -1,10 +1,10 @@
 import { describe, expect, it } from "vitest";
 import type { EngineStats } from "./engine";
-import { addSample, duration, HISTORY, perfReport, type PerfLog } from "./perf";
+import { addSample, averageLoad, duration, HISTORY_MS, perfReport, type PerfLog } from "./perf";
 
 const stats = (over: Partial<EngineStats> = {}): EngineStats => ({
-  speed: 1, load: 0.3, starved: 0, jitRegions: 10, jitFailed: 0, jitError: "", jitBytes: 4096,
-  jitCompileMs: 12.4, uptimeMs: 5000, halted: false, playing: true, ...over,
+  run: 1, interval: 1000, speed: 1, load: 0.3, starved: 0, jitRegions: 10, jitFailed: 0, jitError: "",
+  jitBytes: 4096, jitCompileMs: 12.4, uptimeMs: 5000, halted: false, playing: true, ...over,
 });
 
 describe("performance log", () => {
@@ -13,23 +13,43 @@ describe("performance log", () => {
     log = addSample(log, stats({ load: 0.2, speed: 1 }));
     log = addSample(log, stats({ load: 0.8, speed: 0.9, starved: 3 }));
     log = addSample(log, stats({ load: 0.5, speed: 1.01 }));
-    expect(log).toEqual({
-      loads: [0.2, 0.8, 0.5], samples: 3, peakLoad: 0.8, loadSum: 1.5, lowestSpeed: 0.9, dropouts: 3, behind: 1,
+    expect(log).toMatchObject({
+      points: [{ load: 0.2, ms: 1000 }, { load: 0.8, ms: 1000 }, { load: 0.5, ms: 1000 }],
+      ms: 3000, peakLoad: 0.8, lowestSpeed: 0.9, dropouts: 3, behindMs: 1000,
     });
+    expect(averageLoad(log)).toBeCloseTo(0.5);
   });
 
-  it("drops the oldest second of load past a minute, but not from the totals", () => {
+  it("weighs each sample by the time it covers", () => {
+    // A long gap (a hidden tab, a busy page) covers three seconds in one sample.
+    const log = addSample(addSample(null, stats({ load: 0.2 })), stats({ load: 0.6, interval: 3000, speed: 0.5 }));
+    expect(log.ms).toBe(4000);
+    expect(averageLoad(log)).toBeCloseTo(0.5);
+    expect(log.behindMs).toBe(3000);
+  });
+
+  it("keeps a minute of load for the chart, but everything in the totals", () => {
     let log: PerfLog | null = null;
-    for (let i = 0; i < HISTORY + 5; i++) log = addSample(log, stats({ load: i / 100 }));
-    expect(log!.loads).toHaveLength(HISTORY);
-    expect(log!.loads[0]).toBe(0.05);
-    expect(log!.samples).toBe(HISTORY + 5);
-    expect(log!.peakLoad).toBe((HISTORY + 4) / 100);
+    for (let i = 0; i < 65; i++) log = addSample(log, stats({ load: i / 100 }));
+    expect(log!.points).toHaveLength(HISTORY_MS / 1000);
+    expect(log!.points[0]!.load).toBe(0.05);
+    expect(log!.ms).toBe(65_000);
+    expect(log!.peakLoad).toBe(0.64);
+    // Longer samples: fewer points cover the minute.
+    log = null;
+    for (let i = 0; i < 40; i++) log = addSample(log, stats({ interval: 2000 }));
+    expect(log!.points).toHaveLength(30);
+  });
+
+  it("starts again for a new run, and goes on for the same one", () => {
+    const first = addSample(addSample(null, stats({ starved: 2 })), stats());
+    expect(addSample(first, stats()).dropouts).toBe(2);
+    expect(addSample(first, stats({ run: 2 }))).toMatchObject({ run: 2, ms: 1000, dropouts: 0, points: [{ load: 0.3 }] });
   });
 
   it("counts a second with dropouts as behind even at full speed", () => {
-    expect(addSample(null, stats({ starved: 1 })).behind).toBe(1);
-    expect(addSample(null, stats({ speed: 0.99 })).behind).toBe(0);
+    expect(addSample(null, stats({ starved: 1 })).behindMs).toBe(1000);
+    expect(addSample(null, stats({ speed: 0.99 })).behindMs).toBe(0);
   });
 
   it("writes durations briefly", () => {
@@ -47,11 +67,11 @@ describe("performance log", () => {
     );
     expect(text).toContain("Firmware: OGS 1.2 (abcdef012345) at 240 MHz");
     expect(text).toContain("Vaver: main 1234567, audio buffer balanced");
-    expect(text).toContain("emulated time 5 s (halted)");
+    expect(text).toContain("Measured: 2 s; emulated time 5 s (halted)");
     expect(text).toContain("Speed: 95% now, 95% lowest");
     expect(text).toContain("Audio thread: 75% now, 75% peak, 50% average");
-    expect(text).toContain("Dropouts: 2 in the last second, 2 in all; behind in 1 of 2 s");
+    expect(text).toContain("Dropouts: 2 in the last second, 2 in all; behind for 1 s of 2 s");
     expect(text).toContain("Compiled code: 10 blocks, 0 failed, 4 KB, 12 ms compiling; last error: bad op");
-    expect(text).toContain("Last minute of load: 25 75");
+    expect(text).toContain("Last minute of load (about one a second): 25 75");
   });
 });

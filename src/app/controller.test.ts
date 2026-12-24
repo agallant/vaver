@@ -158,11 +158,11 @@ describe("Controller: switching firmwares", () => {
 
 describe("Controller: performance readouts", () => {
   const sample = (over: Partial<EngineStats> = {}): EngineStats => ({
-    speed: 1, load: 0.4, starved: 0, jitRegions: 1, jitFailed: 0, jitError: "", jitBytes: 0,
+    run: 1, interval: 1000, speed: 1, load: 0.4, starved: 0, jitRegions: 1, jitFailed: 0, jitError: "", jitBytes: 0,
     jitCompileMs: 0, uptimeMs: 1000, halted: false, playing: true, ...over,
   });
 
-  it("logs the firmware playing, and starts a new log after a switch", async () => {
+  it("logs the firmware playing, and starts a new log for each new run", async () => {
     const { app, engine, db } = setup();
     const a = entry("a", "ha");
     const b = entry("b", "hb");
@@ -175,15 +175,36 @@ describe("Controller: performance readouts", () => {
     expect(app.perfReport()).toBeNull();
     engine.events.stats(sample({ load: 0.4, starved: 2 }));
     engine.events.stats(sample({ load: 0.6 }));
-    expect(app.state.perf).toMatchObject({ loads: [0.4, 0.6], dropouts: 2, samples: 2 });
+    expect(app.state.perf).toMatchObject({ points: [{ load: 0.4 }, { load: 0.6 }], dropouts: 2, ms: 2000 });
     expect(app.perfReport()).toMatch(/Firmware: a .*\(ha\)/);
     const playB = app.play(b);
     await nextBoot(engine, "hb");
     engine.boots[0]!.resolve("none");
     await playB;
     expect(app.state.stats).toBeNull();
-    engine.events.stats(sample({ load: 0.1 }));
-    expect(app.state.perf).toMatchObject({ loads: [0.1], dropouts: 0, samples: 1 });
+    engine.events.stats(sample({ run: 2, load: 0.1 }));
+    expect(app.state.perf).toMatchObject({ points: [{ load: 0.1 }], dropouts: 0, ms: 1000 });
+  });
+
+  it("goes on with the log of a firmware that plays on after a switch fails", async () => {
+    const { app, engine, db } = setup();
+    const a = entry("a", "ha");
+    const b = entry("b", "hb");
+    await addFirmware(app, db, a);
+    await addFirmware(app, db, b);
+    const playA = app.play(a);
+    await nextBoot(engine);
+    engine.boots[0]!.resolve("none");
+    await playA;
+    engine.events.stats(sample({ starved: 3 }));
+    const playB = app.play(b);
+    await nextBoot(engine, "hb");
+    engine.boots.splice(0)[0]!.reject(new Error("It crashed at start."));
+    await playB;
+    expect(app.state.current?.id).toBe("a");
+    // The same run of A: its log goes on.
+    engine.events.stats(sample());
+    expect(app.state.perf).toMatchObject({ dropouts: 3, ms: 2000 });
   });
 
   it("saves the report as a file where it cannot be copied", async () => {
@@ -203,6 +224,7 @@ describe("Controller: performance readouts", () => {
     await app.copyPerfReport();
     expect(writeText).toHaveBeenCalledOnce();
     expect(click).toHaveBeenCalledOnce();
+    expect(app.state.toast?.text).toMatch(/saved as vaver-performance\.txt/);
   });
 });
 
