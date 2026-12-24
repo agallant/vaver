@@ -12,6 +12,8 @@ export interface LoadPoint {
   load: number;
   /** The wall-clock milliseconds it covers. */
   ms: number;
+  /** When it ended, on the audio thread's clock: how old it is, whatever went unmeasured since. */
+  end: number;
 }
 
 export interface PerfLog {
@@ -34,10 +36,10 @@ export interface PerfLog {
 export function addSample(log: PerfLog | null, s: EngineStats): PerfLog {
   if (log?.run !== s.run) log = null;
   const points = log ? [...log.points] : [];
-  points.push({ load: s.load, ms: s.interval });
-  let kept = points.reduce((t, p) => t + p.ms, 0);
-  // Keep a minute: drop the oldest while what is left still covers it.
-  while (points.length > 1 && kept - points[0]!.ms >= HISTORY_MS) kept -= points.shift()!.ms;
+  points.push({ load: s.load, ms: s.interval, end: s.at });
+  // Keep a minute by the clock, gaps included (a hidden page): drop the oldest while what is left
+  // still reaches a minute back.
+  while (points.length > 1 && s.at - (points[1]!.end - points[1]!.ms) >= HISTORY_MS) points.shift();
   return {
     run: s.run,
     points,
@@ -99,6 +101,8 @@ export const FRAME_GAP_MS = 250;
 /** What the audio thread did over a measured stretch of wall-clock time. */
 export interface Measured {
   ms: number;
+  /** When it ended, on the audio thread's clock. */
+  end: number;
   busy: number;
   emulated: number;
   starved: number;
@@ -110,16 +114,23 @@ export interface Measured {
  * took. A frame's figures cover the time since the frame before it, so a stretch starts at a frame,
  * never at some other moment: the first frame after a restart only marks the start (whatever it
  * carries is from before, such as a boot), and so does the first after a long gap (the audio
- * suspended while hidden, or the audio thread stalled), whose dropouts still count.
+ * suspended while hidden, or the audio thread stalled). Dropouts are never dropped this way, only
+ * when a new run starts.
  */
 export class FrameMeter {
   private started = 0;
   private last = 0;
   private sum = { busy: 0, emulated: 0, starved: 0 };
   private marking = true;
+  private fresh = true;
 
-  restart(): void {
+  /**
+   * Measure afresh from the next frame. For a new run (`fresh`), dropouts not yet reported are
+   * dropped with the rest; otherwise (the same firmware going on) they still count.
+   */
+  restart(fresh: boolean): void {
     this.marking = true;
+    this.fresh = fresh;
   }
 
   /** Adds a frame the audio thread sent at `t` ms; returns the stretch once it is a second long. */
@@ -127,9 +138,11 @@ export class FrameMeter {
     const gap = t - this.last;
     this.last = t;
     if (this.marking || gap > FRAME_GAP_MS) {
-      this.sum = { busy: 0, emulated: 0, starved: this.marking ? 0 : m.starved };
+      const starved = this.marking && this.fresh ? 0 : this.sum.starved + m.starved;
+      this.sum = { busy: 0, emulated: 0, starved };
       this.started = t;
       this.marking = false;
+      this.fresh = false;
       return null;
     }
     this.sum.busy += m.busy;
@@ -137,7 +150,7 @@ export class FrameMeter {
     this.sum.starved += m.starved;
     const ms = t - this.started;
     if (ms < 1000) return null;
-    const done = { ms, ...this.sum };
+    const done = { ms, end: t, ...this.sum };
     this.sum = { busy: 0, emulated: 0, starved: 0 };
     this.started = t;
     return done;

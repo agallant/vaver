@@ -2,10 +2,15 @@ import { describe, expect, it } from "vitest";
 import type { EngineStats } from "./engine";
 import { addSample, averageLoad, duration, FrameMeter, HISTORY_MS, perfReport, type PerfLog } from "./perf";
 
-const stats = (over: Partial<EngineStats> = {}): EngineStats => ({
-  run: 1, interval: 1000, speed: 1, load: 0.3, starved: 0, jitRegions: 10, jitFailed: 0, jitError: "",
-  jitBytes: 4096, jitCompileMs: 12.4, uptimeMs: 5000, halted: false, playing: true, ...over,
-});
+// Each sample ends where the one before it did, plus its own interval, unless it says when.
+let clock = 0;
+const stats = (over: Partial<EngineStats> = {}): EngineStats => {
+  clock = over.at ?? clock + (over.interval ?? 1000);
+  return {
+    run: 1, interval: 1000, speed: 1, load: 0.3, starved: 0, jitRegions: 10, jitFailed: 0, jitError: "",
+    jitBytes: 4096, jitCompileMs: 12.4, uptimeMs: 5000, halted: false, playing: true, ...over, at: clock,
+  };
+};
 
 describe("performance log", () => {
   it("keeps extremes and totals since the start, and the last minute of load", () => {
@@ -39,6 +44,18 @@ describe("performance log", () => {
     log = null;
     for (let i = 0; i < 40; i++) log = addSample(log, stats({ interval: 2000 }));
     expect(log!.points).toHaveLength(30);
+  });
+
+  it("ages the chart by the clock, so seconds from before a gap don't look recent", () => {
+    let log: PerfLog | null = null;
+    for (let i = 0; i < 30; i++) log = addSample(log, stats({ load: 0.2 }));
+    // Hidden for 45 s: nothing measured, but the time went by.
+    log = addSample(log, stats({ at: clock + 45_000 + 1000, load: 0.7 }));
+    for (let i = 0; i < 9; i++) log = addSample(log, stats({ load: 0.7 }));
+    // What is left reaches a minute back: 10 s after the gap, the 45 s gap, the last 5 s before it.
+    expect(log!.points.filter((p) => p.load === 0.2)).toHaveLength(5);
+    expect(log!.points.at(-1)!.end - log!.points[0]!.end).toBeLessThan(HISTORY_MS);
+    expect(log!.ms).toBe(40_000);
   });
 
   it("starts again for a new run, and goes on for the same one", () => {
@@ -85,7 +102,7 @@ describe("FrameMeter", () => {
     expect(meter.frame(5_000, f(900, 900, 4))).toBeNull();
     let out = null;
     for (let t = 5_100; !out; t += 100) out = meter.frame(t, f(50, 100));
-    expect(out).toEqual({ ms: 1000, busy: 500, emulated: 1000, starved: 0 });
+    expect(out).toMatchObject({ ms: 1000, busy: 500, emulated: 1000, starved: 0 });
   });
 
   it("starts again after a gap, such as audio suspended while hidden, keeping its dropouts", () => {
@@ -96,18 +113,18 @@ describe("FrameMeter", () => {
     expect(meter.frame(60_100, f(50, 100, 2))).toBeNull();
     let out = null;
     for (let t = 60_200; !out; t += 100) out = meter.frame(t, f(50, 100));
-    expect(out).toEqual({ ms: 1000, busy: 500, emulated: 1000, starved: 2 });
+    expect(out).toMatchObject({ ms: 1000, busy: 500, emulated: 1000, starved: 2 });
   });
 
   it("measures a fresh run after a restart", () => {
     const meter = new FrameMeter();
     meter.frame(0, f(0));
     for (let t = 100; t <= 500; t += 100) meter.frame(t, f(50, 100));
-    meter.restart();
+    meter.restart(true);
     expect(meter.frame(600, f(999, 999, 9))).toBeNull();
     let out = null;
     for (let t = 700; !out; t += 100) out = meter.frame(t, f(10, 100));
-    expect(out).toEqual({ ms: 1000, busy: 100, emulated: 1000, starved: 0 });
+    expect(out).toMatchObject({ ms: 1000, busy: 100, emulated: 1000, starved: 0 });
   });
 });
 
@@ -121,5 +138,34 @@ describe("FrameMeter with queued frames", () => {
     expect(out).toHaveLength(1);
     expect(out[0]!.ms).toBeCloseTo(1000);
     expect(out[0]!.busy / out[0]!.ms).toBeCloseTo(0.3);
+  });
+});
+
+describe("FrameMeter and dropouts", () => {
+  const f = (starved: number) => ({ busy: 10, emulated: 33, starved });
+
+  it("keeps dropouts not yet reported across a gap", () => {
+    const meter = new FrameMeter();
+    meter.frame(0, f(0));
+    meter.frame(100, f(3));
+    expect(meter.frame(5_000, f(2))).toBeNull();
+    let out = null;
+    for (let t = 5_100; !out; t += 100) out = meter.frame(t, f(0));
+    expect(out.starved).toBe(5);
+  });
+
+  it("keeps them for a firmware that goes on after a failed switch, not for a new one", () => {
+    const run = (fresh: boolean) => {
+      const meter = new FrameMeter();
+      meter.frame(0, f(0));
+      meter.frame(100, f(3));
+      meter.restart(fresh);
+      meter.frame(200, f(1));
+      let out = null;
+      for (let t = 300; !out; t += 100) out = meter.frame(t, f(0));
+      return out.starved;
+    };
+    expect(run(false)).toBe(4);
+    expect(run(true)).toBe(0);
   });
 });

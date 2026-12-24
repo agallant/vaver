@@ -21,6 +21,8 @@ export interface EngineStats {
   run: number;
   /** The wall-clock milliseconds these figures cover (about a second). */
   interval: number;
+  /** When it ended, on the audio thread's clock (ms). */
+  at: number;
   /** Emulated time per wall-clock time, over the last second (1 = real time). */
   speed: number;
   /** Share of the audio thread's time spent emulating (above ~0.9 the sound breaks up). */
@@ -491,7 +493,7 @@ export class Engine {
           booted.base = m.base;
           this.confirmed = booted;
           // Boot time is not the firmware's running time.
-          if (booted === this.session) this.resetStats();
+          if (booted === this.session) this.resetStats(true);
           for (const seq of this.sent.keys()) if (seq <= m.seq) this.sent.delete(seq);
         }
         this.bootWaiters.get(m.seq)?.resolve(m.syx);
@@ -556,13 +558,17 @@ export class Engine {
       uptimeMs: m.ms,
       run: this.session?.seq ?? 0,
       interval: w.ms,
+      at: w.end,
       halted: m.halted,
       playing: m.playing,
     });
   }
 
-  /** Start measuring afresh: the firmware measured has just started, or started again. */
-  private resetStats(): void {
-    this.meter.restart();
+  /**
+   * Start measuring afresh from the next frame: for a firmware that has just started (`fresh`), or
+   * for one going on after a boot that didn't replace it, whose dropouts still count.
+   */
+  private resetStats(fresh = false): void {
+    this.meter.restart(fresh);
   }
 }

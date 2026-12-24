@@ -157,9 +157,10 @@ describe("Controller: switching firmwares", () => {
 });
 
 describe("Controller: performance readouts", () => {
+  let clock = 0;
   const sample = (over: Partial<EngineStats> = {}): EngineStats => ({
     run: 1, interval: 1000, speed: 1, load: 0.4, starved: 0, jitRegions: 1, jitFailed: 0, jitError: "", jitBytes: 0,
-    jitCompileMs: 0, uptimeMs: 1000, halted: false, playing: true, ...over,
+    jitCompileMs: 0, uptimeMs: 1000, halted: false, playing: true, at: (clock += 1000), ...over,
   });
 
   it("logs the firmware playing, and starts a new log for each new run", async () => {
