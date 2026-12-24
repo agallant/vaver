@@ -231,7 +231,8 @@ describe("Controller: performance readouts", () => {
 });
 
 describe("Controller: screenshots", () => {
-  it("saves the screen as a PNG named after the firmware, or says there is none yet", async () => {
+  /** Plays firmware "a" with a red screen, catching what is drawn and downloaded. */
+  async function screenshotSetup() {
     const { app, engine, db } = setup();
     const a = entry("a", "ha");
     await addFirmware(app, db, a);
@@ -239,9 +240,6 @@ describe("Controller: screenshots", () => {
     await nextBoot(engine);
     engine.boots[0]!.resolve("none");
     await playing;
-    app.screenshot();
-    expect(app.state.toast?.text).toMatch(/no screen to capture/);
-    engine.screen = new Uint16Array(240 * 240).fill(0xf800);
     const drawn: { width: number; data: Uint8ClampedArray }[] = [];
     const saved: { download: string; href: string }[] = [];
     vi.stubGlobal("ImageData", class { constructor(readonly data: Uint8ClampedArray, readonly width: number) {} });
@@ -252,11 +250,59 @@ describe("Controller: screenshots", () => {
         ? { getContext: () => ({ putImageData: (img: { width: number; data: Uint8ClampedArray }) => drawn.push(img) }), toDataURL: () => "data:image/png;base64,iVBORw==" }
         : (() => { const link = { download: "", href: "", click() {}, remove() {} }; saved.push(link); return link; })(),
     });
+    return { app, engine, drawn, saved };
+  }
+
+  /** A phone whose share sheet ends with `outcome`. */
+  function phone(outcome: () => Promise<void>) {
+    const share = vi.fn((_data: ShareData) => outcome());
+    vi.stubGlobal("matchMedia", (q: string) => ({ matches: q === "(pointer: coarse)" }));
+    vi.stubGlobal("navigator", { ...navigator, canShare: () => true, share });
+    return share;
+  }
+
+  it("saves the screen as a PNG named after the firmware, or says there is none yet", async () => {
+    const { app, engine, drawn, saved } = await screenshotSetup();
+    app.screenshot();
+    expect(app.state.toast?.text).toMatch(/no screen to capture/);
+    expect(saved).toHaveLength(0);
+    engine.screen = new Uint16Array(240 * 240).fill(0xf800);
     app.screenshot();
     expect(drawn[0]!.width).toBe(720);
     expect(Array.from(drawn[0]!.data.subarray(0, 4))).toEqual([255, 0, 0, 255]);
     expect(saved[0]!.download).toMatch(/^a-\d{4}-\d\d-\d\d-\d\d-\d\d-\d\d\.png$/);
     expect(app.state.toast?.text).toMatch(/Screenshot saved as a-/);
+  });
+
+  it("hands it to a phone's share sheet, and downloads it only if sharing fails", async () => {
+    const { app, engine, saved } = await screenshotSetup();
+    engine.screen = new Uint16Array(240 * 240);
+    const share = phone(() => Promise.resolve());
+    app.screenshot();
+    await Promise.resolve();
+    expect(share).toHaveBeenCalledOnce();
+    expect(share.mock.calls[0]![0].files![0]!.name).toMatch(/^a-.*\.png$/);
+    expect(saved).toHaveLength(0);
+
+    phone(() => Promise.reject(new DOMException("closed", "AbortError")));
+    app.screenshot();
+    await new Promise((r) => setTimeout(r));
+    expect(saved).toHaveLength(0);
+
+    phone(() => Promise.reject(new DOMException("denied", "NotAllowedError")));
+    app.screenshot();
+    await new Promise((r) => setTimeout(r));
+    expect(saved).toHaveLength(1);
+    expect(app.state.toast?.text).toMatch(/Screenshot saved as a-/);
+  });
+
+  it("says so when the browser can't draw it", async () => {
+    const { app, engine, saved } = await screenshotSetup();
+    engine.screen = new Uint16Array(240 * 240);
+    vi.stubGlobal("document", { createElement: () => ({ getContext: () => null }) });
+    app.screenshot();
+    expect(app.state.toast).toMatchObject({ text: expect.stringMatching(/couldn't draw/) });
+    expect(saved).toHaveLength(0);
   });
 });
 

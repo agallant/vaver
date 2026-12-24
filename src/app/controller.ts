@@ -1411,19 +1411,26 @@ export class Controller {
     const canvas = document.createElement("canvas");
     canvas.width = canvas.height = size;
     const ctx = canvas.getContext("2d");
-    if (!ctx) return;
+    if (!ctx) {
+      this.toast("This browser couldn't draw the screenshot.", "error");
+      return;
+    }
     ctx.putImageData(new ImageData(screenPixels(lcd, scale), size, size), 0, 0);
     const stamp = new Date().toISOString().slice(0, 19).replace(/[T:]/g, "-");
     const name = `${fileStem(current.name)}-${stamp}.png`;
     const file = new File([dataUrlBytes(canvas.toDataURL("image/png"))], name, { type: "image/png" });
     const touch = globalThis.matchMedia?.("(pointer: coarse)").matches ?? false;
-    if (touch && navigator.canShare?.({ files: [file] })) {
-      navigator.share({ files: [file], title: name }).catch((e: unknown) => {
-        if (!(e instanceof DOMException && e.name === "AbortError")) downloadFile(file, name);
-      });
-    } else {
+    const save = () => {
       downloadFile(file, name);
       this.toast(`Screenshot saved as ${name}.`);
+    };
+    if (touch && navigator.canShare?.({ files: [file] })) {
+      // Closing the share sheet is a choice, not a failure: only a failure falls back to a download.
+      navigator.share({ files: [file], title: name }).catch((e: unknown) => {
+        if (!(e instanceof DOMException && e.name === "AbortError")) save();
+      });
+    } else {
+      save();
     }
   }
 

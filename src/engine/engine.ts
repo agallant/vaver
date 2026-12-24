@@ -104,9 +104,18 @@ export class Engine {
   private sent = new Map<number, Session>();
   /** The audio buffer setting the sound runs with (a changed setting applies at the next visit). */
   latency: string | null = null;
-  /** The firmware's screen as last drawn (RGB565), for screenshots. */
-  screen: Uint16Array | null = null;
+  /** The firmware's screen as last drawn (RGB565), with the boot that drew it. */
+  private drawn: { seq: number; lcd: Uint16Array } | null = null;
   private frameListeners = new Set<FrameListener>();
+
+  /**
+   * The screen of the firmware shown, for screenshots: null while a boot has drawn nothing yet,
+   * so one firmware's screen is never saved under another's name. (The worklet sends the whole
+   * screen with the first frame of every boot, and again when it goes back to the one before.)
+   */
+  get screen(): Uint16Array | null {
+    return this.drawn && this.drawn.seq === this.session?.seq ? this.drawn.lcd : null;
+  }
   private releaseListeners = new Set<() => void>();
   private down = new Uint8Array(LED_COUNT);
   private requests = new Map<number, (snapshot: Snapshot) => void>();
@@ -357,7 +366,7 @@ export class Engine {
     this.send({ type: "stop" });
     this.session = null;
     this.confirmed = null;
-    this.screen = null;
+    this.drawn = null;
     this.cancelled.clear();
     this.sent.clear();
     for (const resolve of this.requests.values()) resolve({ flash: null, error: "The firmware stopped." });
@@ -488,7 +497,7 @@ export class Engine {
           if (m.seq === this.confirmed?.seq) this.meter.addDropouts(m.starved);
           return;
         }
-        if (m.lcd) this.screen = m.lcd;
+        if (m.lcd) this.drawn = { seq: m.seq, lcd: m.lcd };
         for (const l of this.frameListeners) l(m);
         this.accumulate(m);
         return;
