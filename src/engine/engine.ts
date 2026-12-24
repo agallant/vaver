@@ -543,7 +543,7 @@ export class Engine {
   }
 
   private accumulate(m: FrameMessage): void {
-    const w = this.meter.frame(performance.now(), m);
+    const w = this.meter.frame(m.at, m);
     if (!w) return;
     this.events.stats({
       speed: w.emulated / w.ms,

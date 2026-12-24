@@ -110,3 +110,16 @@ describe("FrameMeter", () => {
     expect(out).toEqual({ ms: 1000, busy: 100, emulated: 1000, starved: 0 });
   });
 });
+
+describe("FrameMeter with queued frames", () => {
+  it("counts frames that arrive together in the time the audio thread took for them", () => {
+    const meter = new FrameMeter();
+    // The page was busy: a marker and 30 frames, 1/30 s apart on the audio thread's clock, all
+    // handled in one go. Each says 10 ms of work, so the load is 30%, not inflated.
+    const queued = Array.from({ length: 31 }, (_, i) => ({ at: 2_000 + (i * 1000) / 30, busy: 10, emulated: 1000 / 30, starved: 0 }));
+    const out = queued.map((m) => meter.frame(m.at, m)).filter((x) => x !== null);
+    expect(out).toHaveLength(1);
+    expect(out[0]!.ms).toBeCloseTo(1000);
+    expect(out[0]!.busy / out[0]!.ms).toBeCloseTo(0.3);
+  });
+});

@@ -444,7 +444,7 @@ class Fm1Processor extends Processor {
     this.post({
       type: "frame", seq: this.seq, lcd, leds, ms,
       halted: x.fm1_halted() !== 0, playing: this.playing,
-      busy: this.busy, emulated: ms - this.lastMs, starved: starved - this.lastStarved,
+      busy: this.busy, emulated: ms - this.lastMs, starved: starved - this.lastStarved, at: now(),
       jit: { ...this.jit },
     }, transfer);
     this.lastMs = ms;

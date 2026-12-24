@@ -87,6 +87,12 @@ export interface FrameMessage {
   emulated: number;
   /** Audio blocks the firmware left unfilled in that interval. */
   starved: number;
+  /**
+   * The audio thread's own clock, in ms, when it sent the frame: the interval ends here. Timing by
+   * it, not by when the page gets the frame, keeps frames that queued up while the page was busy
+   * from being counted in less time than they took.
+   */
+  at: number;
   jit: JitStats;
 }
 

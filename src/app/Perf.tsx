@@ -10,8 +10,10 @@ const y = (load: number): number => H - Math.min(load, 1) * H;
 /** The audio thread's load over the last minute, with the level where sound breaks up. */
 function LoadChart({ points }: { points: LoadPoint[] }) {
   const [picked, setAt] = useState<number | null>(null);
-  // The history can shrink under a picked point (older seconds drop off): forget it then.
+  // The history can shrink under a picked point (older seconds drop off): forget it for good then,
+  // so it doesn't come back when the history grows again.
   const at = picked !== null && picked < points.length ? picked : null;
+  if (at !== picked) setAt(null);
   // How long ago each point ended: the newest sits at the right edge, a minute back at the left.
   const ages: number[] = [];
   for (let i = points.length - 1, age = 0; i >= 0; age += points[i]!.ms, i--) ages[i] = age;

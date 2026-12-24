@@ -105,11 +105,12 @@ export interface Measured {
 }
 
 /**
- * Sums the worklet's frames into stretches of at least a second. A frame's figures cover the time
- * since the frame before it, so a stretch starts at a frame, never at some other moment: the first
- * frame after a restart only marks the start (whatever it carries is from before, such as a boot),
- * and so does the first after a long gap (the audio suspended while hidden, a stalled page), whose
- * dropouts still count.
+ * Sums the worklet's frames into stretches of at least a second, timed by the audio thread's clock
+ * (the frame's `at`), so frames that queued up while the page was busy still count the time they
+ * took. A frame's figures cover the time since the frame before it, so a stretch starts at a frame,
+ * never at some other moment: the first frame after a restart only marks the start (whatever it
+ * carries is from before, such as a boot), and so does the first after a long gap (the audio
+ * suspended while hidden, or the audio thread stalled), whose dropouts still count.
  */
 export class FrameMeter {
   private started = 0;
@@ -121,7 +122,7 @@ export class FrameMeter {
     this.marking = true;
   }
 
-  /** Adds a frame that arrived at `t` ms; returns the stretch once it is a second long. */
+  /** Adds a frame the audio thread sent at `t` ms; returns the stretch once it is a second long. */
   frame(t: number, m: Pick<FrameMessage, "busy" | "emulated" | "starved">): Measured | null {
     const gap = t - this.last;
     this.last = t;
