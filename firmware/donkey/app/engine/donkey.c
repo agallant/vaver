@@ -336,8 +336,21 @@ void dk_midi(dk_engine *e, uint8_t status, uint8_t d1, uint8_t d2)
             e->wheel = (float)(d2 & 0x7F) / 127.0f;
         else if (d1 == 64)
             sustain_set(e, d2 >= 64);
-        else if (d1 == 123)                /* all notes off: their releases */
-            release_all(e);
+        else if (d1 == 123) {              /* all notes off: as letting go of every key (the pedal still holds) */
+            for (int i = 0; i < DK_VOICES; i++) {
+                dk_voice *v = &e->v[i];
+                if (!v->held)
+                    continue;
+                v->held = 0;
+                if (e->sustain) {
+                    v->sustained = 1;
+                } else {
+                    env_release(&v->amp);
+                    env_release(&v->mod);
+                }
+            }
+            e->nstack = 0;
+        }
         else if (d1 == 120)                /* all sound off: a fast fade (a click-free cut) */
             while (dk_shed(e))
                 ;

@@ -130,7 +130,7 @@ static int store_save(void)                           /* the sound into its slot
         mine.saved = saved;
         return -1;
     }
-    return plat_store_save(OBJ_SETTINGS, &set, sizeof set);
+    return plat_store_save(OBJ_SETTINGS, &set, sizeof set) != 0;   /* 1: the sound is kept, not which plays */
 }
 
 void app_init(void)
@@ -488,12 +488,15 @@ static void input(void)
             ui.page = HOME;
             say_sound();
         } else if (k == B_SAVE) {
-            if (store_save() == 0) {
+            int r = store_save();
+            if (r >= 0)
                 dirty = 0;
+            if (r == 0)
                 app_say("SAVED", sound.name);
-            } else {
+            else if (r > 0)                           /* SAVE again writes both */
+                app_say("SAVED", "NOT FOR STARTUP");
+            else
                 app_say("SAVE", "FAILED");
-            }
         } else {
             page_button(k);
         }

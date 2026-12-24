@@ -14,6 +14,9 @@ python3 base/tools/build.py app "$@"
 # fm1-base writes firmware.json's screenshot relative to this folder (the one that holds app/); hubs
 # read it from the repository's root, where Donkey's folder is firmware/donkey.
 for f in app/build/firmware.json firmware.json; do
-    [ ! -f "$f" ] || sed -i.bak '\|"screenshot": "firmware/donkey/|!s|^\(  "screenshot": "\)|\1firmware/donkey/|' "$f" && rm -f "$f.bak"
+    if [ -f "$f" ]; then
+        sed -i.bak '\|"screenshot": "firmware/donkey/|!s|^\(  "screenshot": "\)|\1firmware/donkey/|' "$f"
+        rm -f "$f.bak"
+    fi
 done
 exit 0

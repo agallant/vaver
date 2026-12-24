@@ -279,7 +279,26 @@ static void test_all_off(void)
     render(512);
     dk_midi(&eng, 0xB0, 123, 0);
     render(4410);
-    CHECK(dk_voices_playing(&eng) == 2, "all notes off: the voices release (%d playing)", dk_voices_playing(&eng));
+    CHECK(dk_voices_playing(&eng) == 2, "all notes off: the long releases still sound (%d playing)",
+          dk_voices_playing(&eng));
+    for (int i = 0; i < DK_VOICES; i++)
+        if (eng.v[i].active)
+            CHECK(!eng.v[i].held && !eng.v[i].sustained && eng.v[i].amp.stage == 4,
+                  "all notes off: voice %d releasing (stage %d)", i, eng.v[i].amp.stage);
+    /* with the pedal down, all notes off leaves the notes to the pedal */
+    fresh(&p);
+    dk_midi(&eng, 0xB0, 64, 127);
+    dk_note_on(&eng, 60, 100);
+    render(512);
+    dk_midi(&eng, 0xB0, 123, 0);
+    render(4410);
+    CHECK(has_note(60) && eng.v[0].sustained && eng.v[0].amp.stage != 4, "all notes off: the pedal holds the note");
+    dk_midi(&eng, 0xB0, 64, 0);
+    render(512);
+    CHECK(eng.v[0].amp.stage == 4, "all notes off: the note releases when the pedal lifts");
+    dk_note_on(&eng, 60, 100);
+    dk_note_on(&eng, 67, 100);
+    render(512);
     dk_midi(&eng, 0xB0, 120, 0);
     render(1024);
     CHECK(dk_voices_playing(&eng) == 0, "all sound off: silent within 25 ms (%d playing)", dk_voices_playing(&eng));
