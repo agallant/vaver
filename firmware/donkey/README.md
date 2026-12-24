@@ -69,7 +69,9 @@ To release, set the new version in `VERSION` (X.Y or X.Y.Z) in a PR. Once it mer
 `.github/workflows/donkey-tag.yaml` tags main `donkey-vX.Y`, and
 `.github/workflows/donkey-release.yaml` builds, tests, attests and publishes it, with
 `firmware.json` (what firmware hubs read) beside the package. A `donkey-v*` tag pushed by hand
-releases the same way.
+releases the same way. If a release didn't start or failed, run **Donkey firmware tag** by hand
+on main (Actions → Run workflow): it starts the release of the existing tag again, without moving
+it, unless that tag is released already or its release is still running.
 
 ## Layout
 
