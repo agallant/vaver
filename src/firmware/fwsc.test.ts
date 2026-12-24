@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { checkPackage, fileStem, httpsUrl, packageVersion } from "./fwsc";
+import { checkPackage, fileStem, httpsUrl, packageUrl, packageVersion } from "./fwsc";
 import { fakePackage } from "./fixtures";
 
 
@@ -29,6 +29,15 @@ describe("helpers", () => {
     expect(httpsUrl("javascript:alert(1)")).toBeNull();
     expect(httpsUrl("http://example.com/a")).toBeNull();
     expect(httpsUrl(42)).toBeNull();
+  });
+
+  it("fetches packages over https or from the page's own origin", () => {
+    expect(packageUrl("https://h/a.fwsc", "http://localhost:5173/")).toBe("https://h/a.fwsc");
+    expect(packageUrl("http://localhost:5173/firmware/a.fwsc", "http://localhost:5173/")).toBe("http://localhost:5173/firmware/a.fwsc");
+    expect(packageUrl("/firmware/a.fwsc", "http://localhost:5173/x/")).toBe("http://localhost:5173/firmware/a.fwsc");
+    expect(packageUrl("http://evil.example/a.fwsc", "http://localhost:5173/")).toBeNull();
+    expect(packageUrl("http://h/a.fwsc", undefined)).toBeNull();
+    expect(packageUrl("javascript:alert(1)", "https://agallant.github.io/vaver/")).toBeNull();
   });
 
   it("names files", () => {

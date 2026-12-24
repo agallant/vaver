@@ -3,6 +3,7 @@
 // catalog when there is a connection. The Hub replaces a firmware's package when a new version
 // comes out, and lists new firmwares the day they are published.
 import { httpsUrl, packageVersion } from "./fwsc";
+import { ownFirmware } from "./own";
 
 export const HUB = "https://thefirmwarehub.com/";
 
@@ -31,6 +32,8 @@ export interface CatalogEntry {
   byo?: boolean;
   /** Where to get it, for byo entries. */
   download?: string;
+  /** Its release page, for installing it on an FM-1 (Vaver's own firmware). */
+  install?: string;
   /** Listed on the Hub, not yet checked in the emulator. */
   untested?: boolean;
 }
@@ -128,13 +131,16 @@ export function searchCatalog(entries: CatalogEntry[], query: string): CatalogEn
   return scored.sort((a, b) => b.score - a.score).map((s) => s.entry);
 }
 
-/** Read the bundled catalog. */
-export async function loadBundledCatalog(base: string): Promise<Catalog> {
+/** Read the bundled catalog, with Vaver's own firmware first. */
+export async function loadBundledCatalog(base: string, page: string = location.href): Promise<Catalog> {
   const r = await fetch(`${base}catalog.json`);
   if (!r.ok) throw new Error(`catalog.json: ${r.status}`);
   const data = (await r.json()) as Partial<Catalog>;
+  const own = ownFirmware(base, page);
+  const ids = new Set(own.map((f) => f.id));
+  const listed = Array.isArray(data.firmwares) ? data.firmwares.filter((f) => !ids.has(f.id)) : [];
   return {
-    firmwares: Array.isArray(data.firmwares) ? data.firmwares : [],
+    firmwares: [...own, ...listed],
     skipped: data.skipped ?? {},
     default: data.default ?? "felucca",
   };

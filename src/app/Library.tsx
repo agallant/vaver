@@ -286,6 +286,12 @@ function CatalogRow({ app, entry, have, download, online }: RowProps) {
               <a href={entry.repo} target="_blank" rel="noopener">Source & manual</a>
             </>
           )}
+          {entry.install && (
+            <>
+              {" · "}
+              <a href={entry.install} target="_blank" rel="noopener">Install on your FM-1</a>
+            </>
+          )}
         </div>
         {entry.about && <p class="fw-about">{entry.about}</p>}
         {entry.byo && !have && <p class="hint">Download it from its maker, then open the .fwsc here.</p>}

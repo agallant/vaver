@@ -2,7 +2,7 @@
 // CORS; a few from their authors' own sites. Adapted from fm1-emu's web/fwsc.js (MIT).
 import { MAX_PACKAGE } from "../storage/flash";
 import { HUB, type CatalogEntry } from "./catalog";
-import { httpsUrl, packageVersion } from "./fwsc";
+import { httpsUrl, packageUrl, packageVersion } from "./fwsc";
 
 export type FetchFn = (url: string, init?: RequestInit) => Promise<Response>;
 
@@ -107,7 +107,7 @@ export async function fetchPackage(entry: CatalogEntry, fetchFn: FetchFn = fetch
       return null;
     }
   };
-  const pkg = entry.package && httpsUrl(entry.package);
+  const pkg = entry.package && packageUrl(entry.package);
   if (pkg) {
     const bytes = await attempt(pkg);
     if (bytes) return { bytes, url: pkg };
