@@ -18,6 +18,13 @@ and FM-1 are trademarks of their owners.
   starting it. **Open a .fwsc file** plays a package from your device (a build of your own, or one
   downloaded from an author's site), and **From a link** takes any `https://` link to a package.
   On a computer you can also drop a file onto the window.
+- **Developing a firmware**: in Chrome or Edge on a computer, **Watch a build** (in the
+  library) plays a `.fwsc` from disk and plays it again each time your build writes a new one.
+  The build keeps one library entry ("Your build"), and each new build starts from the last one's
+  saved work, so you can keep testing where you were. A new file is taken once it has stopped
+  changing for a second. The format doesn't say how long a whole file is, so have your build
+  write the file in one go (write it elsewhere, then move it into place) so a half-written one is
+  never seen.
 - **From other apps**: installed on Android, Vaver is in the Share menu. Share a `.fwsc`, a
   `.syx` bank or a link to a package from your files, browser or chat app. Installed from Chrome
   or Edge on a computer, Vaver opens `.fwsc` and `.syx` files (Open with). A firmware joins the
@@ -104,8 +111,8 @@ in [.github/setup/README.md](.github/setup/README.md).
 
 Each step lands without getting in the way of just picking a firmware and playing.
 
-1. **Firmware development**: reload a build from disk on change, performance and timing
-   readouts, screen captures, input scripts for repeatable tests.
+1. **Firmware development**: performance and timing readouts, screen captures, input scripts
+   for repeatable tests.
 2. **More sources**: other firmware hubs and catalogs.
 
 ## Credits and licences

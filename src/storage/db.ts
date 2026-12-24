@@ -5,7 +5,8 @@
 //   kv        small values (the last Hub catalog read)
 import type { Sector } from "./flash";
 
-export type Source = "catalog" | "file" | "url";
+/** Where a firmware came from; "dev" is a build being watched on disk, one entry per file. */
+export type Source = "catalog" | "file" | "url" | "dev";
 
 export interface LibraryEntry {
   id: string;
@@ -20,6 +21,11 @@ export interface LibraryEntry {
   size: number;
   addedAt: number;
   playedAt: number;
+  /**
+   * A build of the firmware in development: the builds before it, latest first, whose saved work
+   * it starts from while it has none of its own. The latest with any saved work is the one.
+   */
+  continues?: string[];
 }
 
 export interface SaveRecord {

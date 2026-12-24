@@ -552,6 +552,8 @@ button { font: inherit; color: inherit; }
 .open-bar { padding: 0.25rem 0 0.75rem; border-bottom: 1px solid var(--line); }
 .open-actions { display: flex; flex-wrap: wrap; gap: 0.5rem; }
 .link-form { display: flex; gap: 0.5rem; margin-top: 0.6rem; }
+.watching { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; margin: 0.6rem 0 0; }
+.watching svg { flex: none; }
 .link-form input, .search input, .field select {
   flex: 1;
   min-width: 0;

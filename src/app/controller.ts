@@ -11,7 +11,7 @@ import { checkPackage, fileStem } from "../firmware/fwsc";
 import { kindOf, takeShared } from "./shared";
 import { bulkDump, parseBank } from "../firmware/syx";
 import { MidiIn } from "../input/midi";
-import { Db, sha256, type LibraryEntry, type Source } from "../storage/db";
+import { Db, sha256, type LibraryEntry, type SaveRecord, type Source } from "../storage/db";
 import { exportSave, parseSave, type Sector } from "../storage/flash";
 import { loadSettings, storeSettings, type Settings } from "./settings";
 import { entryNow, findVersion, keptStart, rebindStarted, reconcileShown, startedKey, type Start } from "./reconcile";
@@ -87,7 +87,23 @@ export interface AppState {
   banks: BankRecord[];
   /** The bank last loaded into the current firmware's patch memory, if any. */
   bankId: string | null;
+  /** The build file being watched for changes (firmware development), if any. */
+  watching: string | null;
 }
+
+/** A firmware build on disk, read again whenever it changes (File System Access API). */
+export interface BuildFile {
+  readonly name: string;
+  getFile(): Promise<File>;
+}
+
+/** How often a watched build is looked at, while Vaver is in view. */
+const WATCH_MS = 1000;
+/** Looks in a row at which a watched build cannot be read before the watch stops. */
+const UNREADABLE_LOOKS = 3;
+
+/** A build that arrives after its watch was stopped. */
+class WatchStopped extends Error {}
 
 interface Switch {
   /** Throws BootCancelled once the switch has been overtaken. */
@@ -106,6 +122,8 @@ const BANKS = "banks";
 export interface ControllerDeps {
   db?: Db;
   engine?: (events: EngineEvents) => Engine;
+  /** How often a watched build is looked at, in ms (tests look themselves). */
+  watchMs?: number;
 }
 
 /** A replaced version kept as a library entry of its own, to play or export its saved work. */
@@ -169,6 +187,7 @@ export class Controller {
   /** `deps` stand in for the database and sound engine in tests. */
   constructor(readonly base: string, deps: ControllerDeps = {}) {
     this.db = deps.db ?? new Db();
+    this.watchMs = deps.watchMs ?? WATCH_MS;
     this.store = new Store<AppState>({
       sheet: null,
       engine: "idle",
@@ -192,6 +211,7 @@ export class Controller {
       unsharedRecording: null,
       banks: [],
       bankId: null,
+      watching: null,
     });
     this.engine = (deps.engine ?? ((events) => new Engine(events)))({
       state: (engine, detail) => this.store.set({ engine, engineDetail: detail ?? "" }),
@@ -437,11 +457,11 @@ export class Controller {
     await this.play(entry);
   }
 
-  /** Play a library entry. Call from a user gesture. */
-  async play(entry: LibraryEntry): Promise<void> {
+  /** Play a library entry. Call from a user gesture. Says whether this play started it. */
+  async play(entry: LibraryEntry, opts: { auto?: boolean } = {}): Promise<boolean> {
     if (this.updating) {
       this.toast("Vaver is updating. It will reload in a moment.");
-      return;
+      return false;
     }
     const sw = this.beginSwitch();
     const unlocking = this.engine.unlock().catch(() => {});
@@ -463,10 +483,11 @@ export class Controller {
       const bytes = await sw.wait(this.db.getPackage(entry.hash));
       if (!bytes) throw new Error(`${entry.name} is no longer on this device. Download it again from the library.`);
       await sw.wait(unlocking);
-      await this.boot(entry, bytes, sw);
+      await this.boot(entry, bytes, sw, opts.auto ?? false);
+      return sw.live();
     } catch (e) {
       // Stopped or replaced by another firmware before it started: nothing went wrong.
-      if (e instanceof BootCancelled) return;
+      if (e instanceof BootCancelled) return false;
       // This switch (or one it overtook) may have paused the firmware that is still playing, or
       // shown a firmware that never started; as the latest switch, it puts that right.
       if (sw.live()) {
@@ -474,6 +495,7 @@ export class Controller {
         this.engine.resume();
       }
       this.toast(errorText(e), "error");
+      return false;
     } finally {
       if (sw.live()) this.starting = null;
       if (counted) {
@@ -481,6 +503,7 @@ export class Controller {
         if (n > 0) this.playing.set(counted, n);
         else this.playing.delete(counted);
       }
+      void this.sweepBuilds();
     }
   }
 
@@ -539,7 +562,8 @@ export class Controller {
     };
   }
 
-  private async boot(entry: LibraryEntry, bytes: Uint8Array, sw: Switch): Promise<void> {
+  /** `auto`: a switch nobody asked for (a watched build), which never leaves work unsaved. */
+  private async boot(entry: LibraryEntry, bytes: Uint8Array, sw: Switch, auto: boolean): Promise<void> {
     sw.current();
     // Keep the current firmware's work before switching away from it.
     const leaving = this.engine.running;
@@ -551,8 +575,8 @@ export class Controller {
       } catch (e) {
         if (e instanceof BootCancelled) throw e;
         // Still writing its memory (or unreadable): switching now loses what it wrote since its
-        // last save, so only a second try, soon after this warning, goes ahead.
-        const again = this.unsaved?.session === leaving && performance.now() - this.unsaved.at < UNSAVED_RETRY_MS;
+        // last save, so only a second try, soon after this warning, goes ahead: one asked for.
+        const again = !auto && this.unsaved?.session === leaving && performance.now() - this.unsaved.at < UNSAVED_RETRY_MS;
         if (!again) {
           this.unsaved = { session: leaving, at: performance.now() };
           throw new Error(`${leaving.name}'s latest changes could not be saved: it is still writing to its memory. Switch again to leave it anyway.`, { cause: e });
@@ -568,7 +592,7 @@ export class Controller {
       this.unsaved = null;
     }
     await sw.wait(this.saveQueue);
-    const save = await sw.wait(this.db.getSave(entry.hash).catch(() => undefined));
+    const save = await sw.wait(this.startingSave(entry));
     const loadedId = save?.bankId ?? null;
     const catalogEntry = entry.catalogId ? this.catalogEntry(entry.catalogId) : undefined;
     const mhz = Math.max(this.state.settings.mhz, minMhzFor(catalogEntry, entry.hash));
@@ -640,6 +664,29 @@ export class Controller {
   }
 
   /**
+   * The saved work a firmware starts from. A new build of the firmware in development that has
+   * none of its own starts from the last build's, read here: after the last build was paused and
+   * its final work stored, so nothing it wrote since an earlier save is left behind. It is not
+   * copied: the new build's own saves take over from its first one. The builds it continues are
+   * kept with its library entry, so this holds across a reload until then, and it is the latest of
+   * them with saved work of any kind (an empty save too: memory as the firmware left it) that it
+   * continues; one that never saved is passed over. If a save it needs cannot be read, the
+   * firmware does not start, rather than start without work it has, or write over it.
+   */
+  private async startingSave(entry: LibraryEntry): Promise<SaveRecord | undefined> {
+    const read = (hash: string) => this.db.getSave(hash).catch(() => {
+      throw new Error(`The saved work for ${entry.name} could not be read, so it was not started. Try again.`);
+    });
+    const own = await read(entry.hash);
+    if (own) return own;
+    for (const hash of entry.continues ?? []) {
+      const last = await read(hash);
+      if (last) return last.sectors.length ? { ...last, hash: entry.hash, revision: 0, updatedAt: 0 } : undefined;
+    }
+    return undefined;
+  }
+
+  /**
    * After a switch was cancelled or failed before its firmware replaced the running one, show
    * what the engine really runs: the firmware from before, or nothing (with the start offer).
    */
@@ -688,7 +735,10 @@ export class Controller {
   async playCatalog(entry: CatalogEntry): Promise<void> {
     const have = this.state.library.find((e) => e.catalogId === entry.id && e.version === entry.version)
       ?? this.state.library.find((e) => e.catalogId === entry.id && !navigator.onLine);
-    if (have) return this.play(have);
+    if (have) {
+      await this.play(have);
+      return;
+    }
     const unlocking = this.engine.unlock().catch(() => {});
     const added = await this.download(entry);
     if (!added) return;
@@ -742,6 +792,130 @@ export class Controller {
     } catch (e) {
       this.toast(errorText(e), "error");
     }
+  }
+
+  // ------------------------------------------------------------------ firmware development
+
+  /**
+   * The watched build: the file's size and time when last looked at (`seen`), when last taken
+   * (`taken`, played or found not to be a package), and when it last failed to be added
+   * (`failed`, so that is said once).
+   */
+  private watch: {
+    file: BuildFile; seen: string; taken: string; failed: string; unreadable: number; timer: ReturnType<typeof setInterval>;
+  } | null = null;
+  private checkingBuild: Promise<void> | null = null;
+  private readonly watchMs: number;
+  /** A new build that starts from the work of the build it replaced: its hash, to that one's. */
+  /** Replaced builds whose packages go once nothing uses them. */
+  private devLeftovers = new Set<string>();
+
+  /**
+   * Play a build from disk and play it again each time the file changes, for firmware
+   * development. Call from a gesture (it unlocks sound). The build keeps one library entry, and
+   * each new build starts from the last one's saved work.
+   */
+  async watchBuild(file: BuildFile): Promise<void> {
+    this.stopWatching();
+    const unlocking = this.engine.unlock().catch(() => {});
+    const timer = setInterval(() => void this.checkBuild(), this.watchMs);
+    this.watch = { file, seen: "", taken: "", failed: "", unreadable: 0, timer };
+    this.store.set({ watching: file.name });
+    await unlocking;
+    await this.checkBuild();
+  }
+
+  stopWatching(): void {
+    if (!this.watch) return;
+    clearInterval(this.watch.timer);
+    this.watch = null;
+    this.store.set({ watching: null });
+    void this.sweepBuilds();
+  }
+
+  /** Look at the watched build; if it changed and is a whole package, play it. */
+  checkBuild(): Promise<void> {
+    if (this.checkingBuild) return this.checkingBuild;
+    this.checkingBuild = this.readBuild().finally(() => (this.checkingBuild = null));
+    return this.checkingBuild;
+  }
+
+  private async readBuild(): Promise<void> {
+    const watch = this.watch;
+    if (!watch || (typeof document !== "undefined" && document.visibilityState === "hidden")) return;
+    const stop = (e: unknown): void => {
+      // Moved, deleted or no longer allowed: stop rather than fail every second.
+      if (this.watch === watch) this.stopWatching();
+      this.toast(`Stopped watching ${watch.file.name}: ${errorText(e)}`, "error");
+    };
+    let file: File;
+    try {
+      file = await watch.file.getFile();
+    } catch (e) {
+      stop(e);
+      return;
+    }
+    const stamp = `${file.lastModified}:${file.size}`;
+    if (stamp === watch.taken) return;
+    // A build is taken once it has stopped changing: the same at two looks in a row, a second
+    // apart (the file picked is taken at once). The package has no length to check it against.
+    const first = !watch.seen;
+    if (!first && stamp !== watch.seen) {
+      watch.seen = stamp;
+      return;
+    }
+    watch.seen = stamp;
+    let bytes: Uint8Array;
+    try {
+      bytes = new Uint8Array(await file.arrayBuffer());
+      watch.unreadable = 0;
+    } catch (e) {
+      // Changed while it was read: look again. A file that stays unreadable stops the watch.
+      if (++watch.unreadable >= UNREADABLE_LOOKS) stop(e);
+      else watch.seen = first ? "" : "-";
+      return;
+    }
+    if (this.watch !== watch) return;
+    const check = checkPackage(bytes);
+    if (!check.ok) {
+      watch.taken = stamp;
+      this.toast(`${file.name}: ${check.reason}`, "error");
+      return;
+    }
+    const before = this.state.library.find((e) => e.id === `dev:${fileStem(file.name)}`);
+    if (before?.hash === (await sha256(bytes)) && this.state.current?.hash === before.hash) {
+      watch.taken = stamp;
+      return;
+    }
+    let entry: LibraryEntry;
+    try {
+      entry = await this.add(bytes, { source: "dev", name: fileStem(file.name), version: "", author: "" }, () => this.watch === watch);
+    } catch (e) {
+      if (e instanceof WatchStopped) return;
+      // Not taken: tried again at the next look, and said once.
+      if (watch.failed !== stamp) this.toast(errorText(e), "error");
+      watch.failed = stamp;
+      return;
+    }
+    watch.taken = stamp;
+    if (this.watch !== watch) return;
+    if ((await this.play(entry, { auto: true })) && this.state.current?.hash === entry.hash) {
+      this.toast(`Playing the build of ${new Date(file.lastModified).toLocaleTimeString()}.`);
+    }
+  }
+
+  /**
+   * Remove the packages of replaced builds that nothing uses any more. It takes its turn with
+   * library changes, so a package being added back meanwhile is in the library when it looks.
+   */
+  private sweepBuilds(): Promise<void> {
+    return this.exclusive(async () => {
+      for (const hash of [...this.devLeftovers]) {
+        if (this.inUse(hash) || this.state.library.some((e) => e.hash === hash)) continue;
+        // One that fails to go stays on the list, for the next sweep to try again.
+        await this.db.removePackage(hash).then(() => this.devLeftovers.delete(hash), () => {});
+      }
+    });
   }
 
   /** Offer to load the firmware at a link: the download waits for a tap, which also unlocks sound. */
@@ -819,14 +993,16 @@ export class Controller {
     }
   }
 
+  /** Add a package to the library. With `guard`, nothing changes once it says no. */
   private async add(
     bytes: Uint8Array,
     meta: { source: Source; name: string; version: string; author: string; catalogId?: string; url?: string },
+    guard?: () => boolean,
   ): Promise<LibraryEntry> {
     const check = checkPackage(bytes);
     if (!check.ok) throw new Error(check.reason);
     const hash = await sha256(bytes);
-    return this.exclusive(() => this.replace(bytes, hash, meta));
+    return this.exclusive(() => this.replace(bytes, hash, meta, guard));
   }
 
   /** add(), in its turn: no play picks a version meanwhile, so what is in use stays so. */
@@ -834,8 +1010,13 @@ export class Controller {
     bytes: Uint8Array,
     hash: string,
     meta: { source: Source; name: string; version: string; author: string; catalogId?: string; url?: string },
+    guard?: () => boolean,
   ): Promise<LibraryEntry> {
-    const id = meta.catalogId ? `catalog:${meta.catalogId}` : `${meta.source}:${hash.slice(0, 16)}`;
+    if (guard && !guard()) throw new WatchStopped();
+    // A watched build keeps one entry, whatever its contents, so each new build replaces it.
+    const id = meta.catalogId
+      ? `catalog:${meta.catalogId}`
+      : meta.source === "dev" ? `dev:${meta.name}` : `${meta.source}:${hash.slice(0, 16)}`;
     const previous = this.state.library.find((e) => e.id === id);
     const entry: LibraryEntry = {
       id,
@@ -856,6 +1037,8 @@ export class Controller {
     // transaction as its replacement, to play or export that work.
     const replaced = previous && previous.hash !== hash ? previous : undefined;
     let hasWork = false;
+    // The same package added again keeps what it continues.
+    let continues = previous?.hash === hash ? previous.continues : undefined;
     if (replaced) {
       // An old version that is playing may still save work (it can go on playing after the
       // download), so it is kept. Otherwise keep it if it has saved work, or if that cannot be
@@ -867,7 +1050,23 @@ export class Controller {
       // Checked before and after the waits: a play of the old version may have started meanwhile,
       // and one of another firmware may have started and then failed back to it.
       hasWork = usedBefore || this.inUse(replaced.hash) || oldSave === undefined || (oldSave?.sectors.length ?? 0) > 0;
+      if (meta.source === "dev") {
+        // A new build of the firmware being developed replaces the last one, and starts from its
+        // work, or from what it would have started from (see startingSave(), which picks once the
+        // last build has stopped), so the last build is not kept as an entry: unless its work
+        // cannot be read, which is kept with it rather than lost, and the new build then does not
+        // start until it can be. Its package goes once unused.
+        hasWork = oldSave === undefined;
+        // A last build with saved work of its own (which stays, and holds its final work once it
+        // is paused) is as far back as it needs to look. One without looks on past it.
+        continues = oldSave ? [replaced.hash] : [replaced.hash, ...(replaced.continues ?? [])];
+        if (!hasWork) this.devLeftovers.add(replaced.hash);
+      }
     }
+    if (continues) entry.continues = continues;
+    // A watch stopped meanwhile changes nothing. One stopped once the write below has begun lets
+    // it finish: the new build is then in the library, just not played.
+    if (guard && !guard()) throw new WatchStopped();
     // Plays wait for their turn until this is done, so the old version is in use now only if it
     // was before: kept in the same transaction as its replacement, or not at all.
     const k = replaced && hasWork ? oldVersionEntry(replaced) : undefined;
@@ -922,6 +1121,8 @@ export class Controller {
       this.removing.delete(entry.id);
     }
     this.toast(`Removed ${entry.name}. Its saved work stays on this device.`);
+    // A replaced build that played on until now goes with it.
+    void this.sweepBuilds();
   }
 
   // ------------------------------------------------------------------ saved work
@@ -1075,7 +1276,13 @@ export class Controller {
     if (!cur) return;
     this.stopEngine();
     await this.saveQueue;
-    await this.db.deleteSave(cur.hash); // the bank goes with it: it starts from its own voices
+    // The bank goes with it: it starts from its own voices. A build that would start from the last
+    // one's work keeps an empty save instead, so it starts afresh.
+    // That is the one it plays, or a newer build that failed to start in its place and would
+    // continue it.
+    const continued = this.state.library.some((e) => (e.hash === cur.hash && e.continues?.length) || e.continues?.includes(cur.hash));
+    if (continued) await this.db.putSave({ hash: cur.hash, sectors: [], revision: 0, updatedAt: Date.now(), bankId: null });
+    else await this.db.deleteSave(cur.hash);
     this.saveRevisions.delete(cur.hash);
     await this.restartById(cur.id);
   }

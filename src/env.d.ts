@@ -10,3 +10,10 @@ interface LaunchParams {
 interface Window {
   launchQueue?: { setConsumer(consumer: (params: LaunchParams) => void): void };
 }
+
+/** File System Access API, for watching a firmware build (Chromium on computers). */
+interface Window {
+  showOpenFilePicker?: (options?: {
+    types?: { description?: string; accept: Record<string, string[]> }[];
+  }) => Promise<FileSystemFileHandle[]>;
+}

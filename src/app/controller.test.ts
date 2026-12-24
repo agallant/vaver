@@ -11,8 +11,8 @@ import { Controller } from "./controller";
 /** Stands in for the sound engine: each boot waits until the test settles it. */
 class FakeEngine {
   boots: { req: BootRequest; resolve: (syx: SyxResult) => void; reject: (e: Error) => void }[] = [];
-  running: { hash: string; name: string } | null = null;
-  booted: { hash: string; name: string } | null = null;
+  running: { hash: string; name: string; mhz: number } | null = null;
+  booted: { hash: string; name: string; mhz: number } | null = null;
   saves = 0;
   /** What the firmware's flash holds when it is saved. */
   snapshot: Sector[] = [];
@@ -20,7 +20,7 @@ class FakeEngine {
   preload(): void {}
   unlock(): Promise<void> { return Promise.resolve(); }
   resume(): void {}
-  stop(): void { this.running = null; }
+  stop(): void { this.running = this.booted = null; }
   midi(): void {}
   cancelStarting(): void {
     for (const b of this.boots.splice(0)) b.reject(new BootCancelled());
@@ -33,7 +33,7 @@ class FakeEngine {
         req,
         resolve: (syx: SyxResult) => {
           this.boots.splice(this.boots.indexOf(boot), 1);
-          this.running = this.booted = { hash: req.hash, name: req.name };
+          this.running = this.booted = { hash: req.hash, name: req.name, mhz: req.mhz };
           resolve(syx);
         },
         reject,
@@ -51,12 +51,12 @@ class FakeEngine {
   requests: BootRequest[] = [];
 }
 
-function setup(): { app: Controller; engine: FakeEngine; db: Db } {
-  // A fresh database for each test.
-  const db = new Db(new IDBFactory());
+/** A controller on a fresh database, or on `db` to reopen Vaver on one. */
+function setup(db = new Db(new IDBFactory())): { app: Controller; engine: FakeEngine; db: Db } {
   let engine!: FakeEngine;
   const app = new Controller("/", {
     db,
+    watchMs: 2 ** 30, // the tests look at a watched build themselves
     engine: (events) => {
       engine = new FakeEngine(events);
       const boot = engine.boot.bind(engine);
@@ -471,7 +471,15 @@ describe("Controller: files opened with Vaver or shared to it", () => {
   it("puts an update off when files arrive while the work is being stored", async () => {
     const { app } = setup();
     const update = vi.fn();
-    expect(await app.applyUpdate(update, () => false)).toBe(false);
+    // Asked once the work is stored, not before.
+    const order: string[] = [];
+    const saveAll = app.saveAll.bind(app);
+    vi.spyOn(app, "saveAll").mockImplementation(async (...args) => {
+      order.push("save");
+      return saveAll(...args);
+    });
+    expect(await app.applyUpdate(update, () => (order.push("quiet"), false))).toBe(false);
+    expect(order).toEqual(["save", "quiet"]);
     expect(update).not.toHaveBeenCalled();
     expect(await app.applyUpdate(update)).toBe(true);
     expect(update).toHaveBeenCalledOnce();
@@ -491,5 +499,584 @@ describe("Controller: files opened with Vaver or shared to it", () => {
     await app.receive([], "https://example.com/fw.fwsc");
     expect(app.state.toast?.action?.label).toBe("Open");
     expect(app.state.sheet).toBe("library");
+  });
+});
+
+describe("Controller: saved work that cannot be read", () => {
+  it("does not start a firmware whose saved work cannot be read", async () => {
+    const { app, engine, db } = setup();
+    await addFirmware(app, db, entry("fw", "h1"));
+    await db.putSave({ hash: "h1", sectors: [{ at: 0x2000, data: new Uint8Array([1]) }], revision: 3, updatedAt: 1 });
+    vi.spyOn(db, "getSave").mockRejectedValue(new Error("unreadable"));
+    await app.play(app.state.library[0]!);
+    expect(engine.requests).toHaveLength(0);
+    expect(app.state.toast?.text).toMatch(/could not be read, so it was not started/);
+    vi.mocked(db.getSave).mockRestore();
+    expect((await db.getSave("h1"))?.revision).toBe(3);
+  });
+});
+
+describe("Controller: watching a firmware build", () => {
+  /** A build file whose contents the test changes, as a compiler writing it would. */
+  class Build {
+    readonly name = "my-fw.fwsc";
+    bytes = fakePackage(4096);
+    modified = 1;
+    fail: Error | null = null;
+    /** Reading the bytes fails this many more times (the file changed while it was read). */
+    unreadable = 0;
+    write(bytes: Uint8Array): void {
+      this.bytes = bytes;
+      this.modified++;
+    }
+    getFile(): Promise<File> {
+      if (this.fail) return Promise.reject(this.fail);
+      const file = new File([this.bytes as Uint8Array<ArrayBuffer>], this.name, { lastModified: this.modified });
+      const read = file.arrayBuffer.bind(file);
+      file.arrayBuffer = () => {
+        if (this.unreadable <= 0) return read();
+        this.unreadable--;
+        return Promise.reject(new Error("The file changed while it was read."));
+      };
+      return Promise.resolve(file);
+    }
+  }
+
+  /** Watch `build` and let its first start finish. */
+  async function watched(app: Controller, engine: FakeEngine, build: Build): Promise<string> {
+    const watching = app.watchBuild(build);
+    await nextBoot(engine);
+    engine.boots[0]!.resolve("none");
+    await watching;
+    return app.state.current!.hash;
+  }
+
+  it("plays each new build in place of the last, starting from its latest work", async () => {
+    const { app, engine, db } = setup();
+    const build = new Build();
+    const first = await watched(app, engine, build);
+    expect(app.state.watching).toBe("my-fw.fwsc");
+    expect(app.state.current?.name).toBe("my-fw");
+
+    // The firmware saves some work.
+    const voices: Sector[] = [{ at: 0x2000, data: new Uint8Array([1, 2, 3]) }];
+    engine.events.saved(first, voices);
+    await until(async () => (await db.getSave(first))?.sectors.length === 1, "the save");
+
+    // Unchanged: nothing restarts.
+    const requests = engine.requests.length;
+    await app.checkBuild();
+    await settle();
+    expect(engine.requests.length).toBe(requests);
+
+    // Half written: not a whole package yet, so nothing restarts either.
+    build.write(new Uint8Array(100));
+    await app.checkBuild();
+    await app.checkBuild();
+    await settle();
+    expect(engine.requests.length).toBe(requests);
+
+    // A new build starts in its place once it stops changing, from what the last build holds
+    // when it is paused for the switch (written after its last save).
+    const latest: Sector[] = [{ at: 0x2000, data: new Uint8Array([4, 5, 6]) }];
+    engine.snapshot = latest;
+    build.write(fakePackage(8192));
+    await app.checkBuild(); // still changing at this look
+    await settle();
+    expect(engine.requests.length).toBe(requests);
+    const checking = app.checkBuild();
+    await nextBoot(engine);
+    expect(engine.requests.at(-1)?.sectors).toEqual(latest);
+    engine.boots[0]!.resolve("none");
+    await checking;
+    const second = app.state.current!.hash;
+    expect(second).not.toBe(first);
+    // One entry for the build, and the last build is not kept as one of its own.
+    expect(app.state.library.map((e) => [e.id, e.source])).toEqual([["dev:my-fw", "dev"]]);
+    expect(app.state.toast?.text).toMatch(/Playing the build of/);
+    // Its package is gone; its saved work is not copied, the new build's saves take over.
+    expect(await db.getPackage(first)).toBeUndefined();
+    expect(await db.getSave(second)).toBeUndefined();
+    app.stopWatching();
+  });
+
+  it("does not start a build whose saved work cannot be read", async () => {
+    const { app, engine, db } = setup();
+    const build = new Build();
+    const first = await watched(app, engine, build);
+    engine.events.saved(first, [{ at: 0x2000, data: new Uint8Array([1]) }]);
+    await until(async () => (await db.getSave(first))?.sectors.length === 1, "the save");
+
+    const getSave = db.getSave.bind(db);
+    vi.spyOn(db, "getSave").mockImplementation((hash) => (hash === first ? getSave(hash) : Promise.reject(new Error("unreadable"))));
+    build.write(fakePackage(8192));
+    await app.checkBuild();
+    await app.checkBuild();
+    await settle();
+    expect(app.state.current?.hash).toBe(first);
+    expect(app.state.toast?.text).toMatch(/could not be read, so it was not started/);
+    vi.mocked(db.getSave).mockRestore();
+  });
+
+  it("tries a build again when it could not be added", async () => {
+    const { app, engine, db } = setup();
+    const build = new Build();
+    const first = await watched(app, engine, build);
+    const addToLibrary = db.addToLibrary.bind(db);
+    vi.spyOn(db, "addToLibrary").mockRejectedValueOnce(new Error("The device is full.")).mockImplementation(addToLibrary);
+    build.write(fakePackage(8192));
+    await app.checkBuild();
+    await app.checkBuild();
+    expect(app.state.toast?.text).toMatch(/The device is full/);
+    expect(app.state.current?.hash).toBe(first);
+    // The same file, at the next look: added and played this time.
+    const checking = app.checkBuild();
+    await nextBoot(engine);
+    engine.boots[0]!.resolve("none");
+    await checking;
+    expect(app.state.current?.hash).not.toBe(first);
+  });
+
+  it("leaves the library alone when the watch stops while a build is on its way", async () => {
+    const { app, engine, db } = setup();
+    const build = new Build();
+    const first = await watched(app, engine, build);
+    vi.spyOn(db, "addToLibrary");
+    // Stopped while the build waits in its turn, before its entry is written: the check inside
+    // the turn catches it.
+    const getSave = db.getSave.bind(db);
+    vi.spyOn(db, "getSave").mockImplementationOnce(async (hash) => {
+      app.stopWatching();
+      return getSave(hash);
+    });
+    build.write(fakePackage(8192));
+    await app.checkBuild();
+    await app.checkBuild();
+    await settle();
+    expect(app.state.library.map((e) => e.hash)).toEqual([first]);
+    expect(db.addToLibrary).not.toHaveBeenCalled();
+  });
+
+  it("lets a build's write finish when the watch stops during it, without playing it", async () => {
+    const { app, engine, db } = setup();
+    const build = new Build();
+    const first = await watched(app, engine, build);
+    const addToLibrary = db.addToLibrary.bind(db);
+    vi.spyOn(db, "addToLibrary").mockImplementation((...args) => {
+      app.stopWatching(); // the write has begun
+      return addToLibrary(...args);
+    });
+    const requests = engine.requests.length;
+    build.write(fakePackage(8192));
+    await app.checkBuild();
+    await app.checkBuild();
+    await settle();
+    // The new build is in the library, not played: the last one plays on.
+    const [only] = app.state.library;
+    expect(app.state.library).toHaveLength(1);
+    expect(only?.id).toBe("dev:my-fw");
+    expect(only?.hash).not.toBe(first);
+    expect(engine.requests.length).toBe(requests);
+    expect(app.state.current?.hash).toBe(first);
+    expect(app.state.watching).toBeNull();
+  });
+
+  it("starts a new build from the last one's work after a reload, until it saves its own", async () => {
+    const { app, engine, db } = setup();
+    const build = new Build();
+    const first = await watched(app, engine, build);
+    const voices: Sector[] = [{ at: 0x2000, data: new Uint8Array([1, 2, 3]) }];
+    engine.snapshot = voices;
+    engine.events.saved(first, voices);
+    await until(async () => (await db.getSave(first))?.sectors.length === 1, "the save");
+    // The new build starts, then Vaver closes before it saves anything.
+    build.write(fakePackage(8192));
+    await app.checkBuild();
+    const checking = app.checkBuild();
+    await nextBoot(engine);
+    engine.boots[0]!.resolve("none");
+    await checking;
+    const second = app.state.current!.hash;
+    expect(await db.getSave(second)).toBeUndefined();
+
+    const reopen = async () => {
+      const again = setup(db);
+      again.app.store.set({ library: await db.library() });
+      const playing = again.app.play(again.app.state.library[0]!);
+      await nextBoot(again.engine);
+      const sectors = again.engine.requests.at(-1)!.sectors;
+      again.engine.boots[0]!.resolve("none");
+      await playing;
+      return { ...again, sectors };
+    };
+    const reopened = await reopen();
+    expect(reopened.app.state.current?.hash).toBe(second);
+    expect(reopened.sectors).toEqual(voices);
+    // Once it has saved its own, that is what it starts from.
+    const own: Sector[] = [{ at: 0x2000, data: new Uint8Array([9]) }];
+    reopened.engine.events.saved(second, own);
+    await until(async () => (await db.getSave(second))?.sectors.length === 1, "its own save");
+    expect((await reopen()).sectors).toEqual(own);
+  });
+
+  it("starts a build from the work of the last one that had any", async () => {
+    const { app, engine, db } = setup();
+    const build = new Build();
+    const first = await watched(app, engine, build);
+    const voices: Sector[] = [{ at: 0x2000, data: new Uint8Array([7]) }];
+    engine.snapshot = voices;
+    engine.events.saved(first, voices);
+    await until(async () => (await db.getSave(first))?.sectors.length === 1, "the save");
+    // A build that fails to start, so it never has work of its own.
+    build.write(fakePackage(8192));
+    await app.checkBuild();
+    const failing = app.checkBuild();
+    await nextBoot(engine);
+    engine.boots.splice(0)[0]!.reject(new Error("crashed"));
+    await failing;
+    expect(app.state.current?.hash).toBe(first);
+    // The next one carries on from the first build's work.
+    build.write(fakePackage(12288));
+    await app.checkBuild();
+    const checking = app.checkBuild();
+    await nextBoot(engine);
+    expect(engine.requests.at(-1)?.sectors).toEqual(voices);
+    engine.boots[0]!.resolve("none");
+    await checking;
+    expect(app.state.current?.hash).not.toBe(first);
+  });
+
+  it("keeps every build it may continue while the last one's work cannot be read", async () => {
+    const { app, engine, db } = setup();
+    const build = new Build();
+    const first = await watched(app, engine, build);
+    const voices: Sector[] = [{ at: 0x2000, data: new Uint8Array([5]) }];
+    engine.snapshot = voices;
+    engine.events.saved(first, voices);
+    await until(async () => (await db.getSave(first))?.sectors.length === 1, "the save");
+    // A build that fails to start, so it has no work of its own and continues the first.
+    build.write(fakePackage(8192));
+    await app.checkBuild();
+    const failing = app.checkBuild();
+    await nextBoot(engine);
+    engine.boots.splice(0)[0]!.reject(new Error("crashed"));
+    await failing;
+    const second = app.state.library.find((e) => e.id === "dev:my-fw")!.hash;
+    // Its saved work cannot be read when the next build replaces it, and turns out to be none.
+    const getSave = db.getSave.bind(db);
+    const spy = vi.spyOn(db, "getSave").mockImplementation((hash) => (hash === second ? Promise.reject(new Error("unreadable")) : getSave(hash)));
+    build.write(fakePackage(12288));
+    await app.checkBuild();
+    await app.checkBuild();
+    await settle();
+    spy.mockRestore();
+    // So the next build starts from the first build's work.
+    const playing = app.play(app.state.library.find((e) => e.id === "dev:my-fw")!);
+    await nextBoot(engine);
+    expect(engine.requests.at(-1)?.sectors).toEqual(voices);
+    engine.boots[0]!.resolve("none");
+    await playing;
+  });
+
+  /** Watch a build with saved work, then let a second build of it start without saving any. */
+  async function twoBuilds(app: Controller, engine: FakeEngine, db: Db, build: Build): Promise<{ first: string; second: string; voices: Sector[] }> {
+    const first = await watched(app, engine, build);
+    const voices: Sector[] = [{ at: 0x2000, data: new Uint8Array([3]) }];
+    engine.snapshot = voices;
+    engine.events.saved(first, voices);
+    await until(async () => (await db.getSave(first))?.sectors.length === 1, "the save");
+    build.write(fakePackage(8192));
+    await app.checkBuild();
+    const checking = app.checkBuild();
+    await nextBoot(engine);
+    engine.boots[0]!.resolve("none");
+    await checking;
+    return { first, second: app.state.current!.hash, voices };
+  }
+
+  /** Write the next build and let it start; the sectors it starts from. */
+  async function nextBuild(app: Controller, engine: FakeEngine, build: Build): Promise<Sector[]> {
+    build.write(fakePackage(12288));
+    await app.checkBuild();
+    const checking = app.checkBuild();
+    await nextBoot(engine);
+    const sectors = engine.requests.at(-1)!.sectors;
+    engine.boots[0]!.resolve("none");
+    await checking;
+    return sectors;
+  }
+
+  it("continues a build whose saved memory is as the firmware left it, not older work", async () => {
+    const { app, engine, db } = setup();
+    const build = new Build();
+    const { second } = await twoBuilds(app, engine, db, build);
+    // The second build saves its memory with nothing changed from the firmware's own.
+    engine.snapshot = [];
+    engine.events.saved(second, []);
+    await until(async () => (await db.getSave(second)) !== undefined, "its empty save");
+    expect(await nextBuild(app, engine, build)).toEqual([]);
+  });
+
+  it("picks the work to continue once the last build is paused, not before", async () => {
+    const { app, engine, db } = setup();
+    const build = new Build();
+    await twoBuilds(app, engine, db, build);
+    // The second build has saved nothing. Its save when the next build arrives fails; the one
+    // when it is paused for the switch holds its latest work.
+    const latest: Sector[] = [{ at: 0x2000, data: new Uint8Array([8]) }];
+    engine.snapshot = latest;
+    vi.spyOn(engine, "saveNow").mockRejectedValueOnce(new Error("Busy."));
+    expect(await nextBuild(app, engine, build)).toEqual(latest);
+  });
+
+  it("starts a build afresh once its saved work is erased, even after a reload", async () => {
+    const { app, engine, db } = setup();
+    const build = new Build();
+    const { second } = await twoBuilds(app, engine, db, build);
+    engine.snapshot = [];
+    const erasing = app.eraseSave();
+    await nextBoot(engine);
+    expect(engine.requests.at(-1)?.sectors).toEqual([]);
+    engine.boots[0]!.resolve("none");
+    await erasing;
+    // Reopened: it does not go back to the first build's work.
+    const again = setup(db);
+    again.app.store.set({ library: await db.library() });
+    const playing = again.app.play(again.app.state.library[0]!);
+    await nextBoot(again.engine);
+    expect(again.engine.requests.at(-1)?.hash).toBe(second);
+    expect(again.engine.requests.at(-1)?.sectors).toEqual([]);
+    again.engine.boots[0]!.resolve("none");
+    await playing;
+  });
+
+  it("finds the work to continue however many builds failed to start since", async () => {
+    const { app, engine, db } = setup();
+    const build = new Build();
+    const first = await watched(app, engine, build);
+    const voices: Sector[] = [{ at: 0x2000, data: new Uint8Array([6]) }];
+    engine.snapshot = voices;
+    engine.events.saved(first, voices);
+    await until(async () => (await db.getSave(first))?.sectors.length === 1, "the save");
+    for (let i = 1; i <= 20; i++) {
+      build.write(fakePackage(4096 + i * 1024));
+      await app.checkBuild();
+      const failing = app.checkBuild();
+      await nextBoot(engine);
+      engine.boots.splice(0)[0]!.reject(new Error("crashed"));
+      await failing;
+    }
+    expect(app.state.current?.hash).toBe(first);
+    expect(await nextBuild(app, engine, build)).toEqual(voices);
+  });
+
+  it("starts afresh after an erase while a build that failed to start waits", async () => {
+    const { app, engine, db } = setup();
+    const build = new Build();
+    const { second } = await twoBuilds(app, engine, db, build);
+    build.write(fakePackage(12288));
+    await app.checkBuild();
+    const failing = app.checkBuild();
+    await nextBoot(engine);
+    engine.boots.splice(0)[0]!.reject(new Error("crashed"));
+    await failing;
+    expect(app.state.current?.hash).toBe(second);
+    // Erasing the build that plays on leaves a mark, so the one waiting starts afresh too.
+    engine.snapshot = [];
+    const erasing = app.eraseSave();
+    await nextBoot(engine);
+    expect(engine.requests.at(-1)?.sectors).toEqual([]);
+    engine.boots[0]!.resolve("none");
+    await erasing;
+    expect(await db.getSave(second)).toMatchObject({ sectors: [] });
+  });
+
+  it("tries again to remove a replaced build's package when removing it fails", async () => {
+    const { app, engine, db } = setup();
+    const build = new Build();
+    const first = await watched(app, engine, build);
+    vi.spyOn(db, "removePackage").mockRejectedValueOnce(new Error("busy"));
+    const second = await nextBuild(app, engine, build).then(() => app.state.current!.hash);
+    await settle();
+    expect(await db.getPackage(first)).toBeDefined();
+    // The next build clears away both builds before it.
+    build.write(fakePackage(16384));
+    await app.checkBuild();
+    const checking = app.checkBuild();
+    await nextBoot(engine);
+    engine.boots[0]!.resolve("none");
+    await checking;
+    await until(async () => (await db.getPackage(first)) === undefined, "the first package to go");
+    await until(async () => (await db.getPackage(second)) === undefined, "the second package to go");
+  });
+
+  it("keeps the package of a build added back while it is cleared away", async () => {
+    const { app, engine, db } = setup();
+    const build = new Build();
+    const first = await watched(app, engine, build);
+    const firstBytes = build.bytes;
+    // A new build fails to start: the first plays on, so its package stays for now.
+    build.write(fakePackage(8192));
+    await app.checkBuild();
+    const failing = app.checkBuild();
+    await nextBoot(engine);
+    engine.boots.splice(0)[0]!.reject(new Error("crashed"));
+    await failing;
+    // The first build comes back (the same bytes). While it is written to the library, it stops
+    // playing and the watch is stopped, which clears away replaced builds.
+    const addToLibrary = db.addToLibrary.bind(db);
+    vi.spyOn(db, "addToLibrary").mockImplementationOnce(async (...args) => {
+      const writing = addToLibrary(...args);
+      engine.running = engine.booted = null;
+      app.store.set({ current: null });
+      app.stopWatching();
+      return writing;
+    });
+    build.write(firstBytes);
+    await app.checkBuild();
+    await app.checkBuild();
+    await settle();
+    expect(app.state.library.find((e) => e.id === "dev:my-fw")?.hash).toBe(first);
+    await settle();
+    expect(await db.getPackage(first)).toBeDefined();
+  });
+
+  it("does not start a build empty when the last build's work cannot be read", async () => {
+    const { app, engine, db } = setup();
+    const build = new Build();
+    const first = await watched(app, engine, build);
+    const voices: Sector[] = [{ at: 0x2000, data: new Uint8Array([1]) }];
+    engine.snapshot = voices;
+    engine.events.saved(first, voices);
+    await until(async () => (await db.getSave(first))?.sectors.length === 1, "the save");
+
+    // No saved work can be read: the last build's, nor the new build's own.
+    const spy = vi.spyOn(db, "getSave").mockRejectedValue(new Error("unreadable"));
+    build.write(fakePackage(8192));
+    await app.checkBuild();
+    await app.checkBuild();
+    await settle();
+    // The last build is kept with its work, and the new one waits until that can be read.
+    expect(app.state.library).toHaveLength(2);
+    expect(app.state.current?.hash).toBe(first);
+    expect(app.state.toast?.text).toMatch(/could not be read, so it was not started/);
+    spy.mockRestore();
+    const next = app.state.library.find((e) => e.id === "dev:my-fw")!;
+    const playing = app.play(next);
+    await nextBoot(engine);
+    expect(engine.requests.at(-1)?.sectors).toEqual(voices);
+    engine.boots[0]!.resolve("none");
+    await playing;
+  });
+
+  it("says a build plays only when it does", async () => {
+    const { app, engine } = setup();
+    const build = new Build();
+    await watched(app, engine, build);
+    app.toast("before");
+    build.write(fakePackage(8192));
+    await app.checkBuild();
+    const checking = app.checkBuild();
+    await nextBoot(engine);
+    engine.boots[0]!.reject(new Error("It crashed at start."));
+    await checking;
+    expect(app.state.toast?.text).toMatch(/It crashed at start/);
+  });
+
+  it("removes a replaced build's package once it no longer plays", async () => {
+    const { app, engine, db } = setup();
+    const build = new Build();
+    const first = await watched(app, engine, build);
+    build.write(fakePackage(8192));
+    await app.checkBuild();
+    const checking = app.checkBuild();
+    await nextBoot(engine);
+    engine.boots[0]!.reject(new Error("It crashed at start."));
+    await checking;
+    // The last build plays on, so its package stays for now.
+    expect(app.state.current?.hash).toBe(first);
+    expect(await db.getPackage(first)).toBeDefined();
+    // Once another firmware plays in its place, it goes.
+    await app.receive([new File([fakePackage(5000) as Uint8Array<ArrayBuffer>], "other.fwsc")]);
+    const playing = app.play(app.state.library.find((e) => e.source === "file")!);
+    await nextBoot(engine);
+    engine.boots.at(-1)!.resolve("none");
+    await playing;
+    await until(async () => (await db.getPackage(first)) === undefined, "the package to go");
+  });
+
+  it("never leaves a build's latest work behind when the next builds come quickly", async () => {
+    const { app, engine } = setup();
+    const build = new Build();
+    const first = await watched(app, engine, build);
+    // The firmware is still writing its memory, so pausing it to save fails, again and again.
+    vi.spyOn(engine, "saveNow").mockRejectedValue(new Error("Still writing."));
+    const requests = engine.requests.length;
+    for (const size of [8192, 12288]) {
+      build.write(fakePackage(size));
+      await app.checkBuild();
+      await app.checkBuild();
+      await settle();
+      // Each new build waits: a switch it makes by itself never goes ahead unsaved.
+      expect(engine.requests.length).toBe(requests);
+      expect(app.state.current?.hash).toBe(first);
+      expect(app.state.toast?.text).toMatch(/could not be saved/);
+    }
+    // A tap to play it again, after the warning, leaves anyway: that one was asked for.
+    const playing = app.play(app.state.library.find((e) => e.id === "dev:my-fw")!);
+    await nextBoot(engine);
+    engine.boots[0]!.resolve("none");
+    await playing;
+    expect(app.state.current?.hash).not.toBe(first);
+  });
+
+  it("removes a replaced build's package when the build is removed", async () => {
+    const { app, engine, db } = setup();
+    const build = new Build();
+    const first = await watched(app, engine, build);
+    build.write(fakePackage(8192));
+    await app.checkBuild();
+    const checking = app.checkBuild();
+    await nextBoot(engine);
+    engine.boots.splice(0)[0]!.reject(new Error("It crashed at start."));
+    await checking;
+    expect(await db.getPackage(first)).toBeDefined();
+    // Stopped watching, then the build is removed: what played on stops, and its package goes.
+    app.stopWatching();
+    await app.remove(app.state.library.find((e) => e.id === "dev:my-fw")!);
+    expect(engine.running).toBeNull();
+    await until(async () => (await db.getPackage(first)) === undefined, "the package to go");
+  });
+
+  it("looks again when a build changes while it is read, and stops if it stays unreadable", async () => {
+    const { app, engine } = setup();
+    const build = new Build();
+    const first = await watched(app, engine, build);
+    build.write(fakePackage(8192));
+    build.unreadable = 1;
+    await app.checkBuild();
+    await app.checkBuild(); // read fails once
+    await app.checkBuild(); // changed, as far as it knows
+    const checking = app.checkBuild();
+    await nextBoot(engine);
+    engine.boots[0]!.resolve("none");
+    await checking;
+    expect(app.state.current?.hash).not.toBe(first);
+
+    build.write(fakePackage(12000));
+    build.unreadable = 99;
+    for (let i = 0; i < 8 && app.state.watching; i++) await app.checkBuild();
+    expect(app.state.watching).toBeNull();
+    expect(app.state.toast?.text).toMatch(/Stopped watching my-fw.fwsc/);
+  });
+
+  it("stops watching a build it can no longer read", async () => {
+    const { app, engine } = setup();
+    const build = new Build();
+    await watched(app, engine, build);
+    build.fail = new Error("The file was moved.");
+    await app.checkBuild();
+    expect(app.state.watching).toBeNull();
+    expect(app.state.toast?.text).toMatch(/Stopped watching my-fw.fwsc/);
   });
 });

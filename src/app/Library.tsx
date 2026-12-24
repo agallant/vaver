@@ -46,8 +46,23 @@ export function Library({ app }: { app: Controller }) {
   );
 }
 
+/** Watching a build needs the File System Access API (Chromium on computers). */
+const canWatch = typeof window !== "undefined" && "showOpenFilePicker" in window;
+
+async function pickBuild(app: Controller): Promise<void> {
+  try {
+    const [handle] = await window.showOpenFilePicker!({
+      types: [{ description: "FM-1 firmware", accept: { "application/octet-stream": [".fwsc"] } }],
+    });
+    if (handle) await app.watchBuild(handle);
+  } catch (e) {
+    if ((e as DOMException).name !== "AbortError") app.toast(`The build could not be opened: ${(e as Error).message}`, "error");
+  }
+}
+
 function OpenBar({ app }: { app: Controller }) {
   const file = useRef<HTMLInputElement>(null);
+  const watching = useStore(app.store, (s) => s.watching);
   const [showLink, setShowLink] = useState(false);
   const [url, setUrl] = useState("");
   return (
@@ -59,6 +74,11 @@ function OpenBar({ app }: { app: Controller }) {
         <button type="button" class="button ghost" aria-expanded={showLink} onClick={() => setShowLink(!showLink)}>
           <Icon name="link" /> From a link
         </button>
+        {canWatch && !watching && (
+          <button type="button" class="button ghost" onClick={() => void pickBuild(app)}>
+            <Icon name="refresh" /> Watch a build
+          </button>
+        )}
         {/* No accept filter: iOS greys out file types it does not know. */}
         <input
           ref={file}
@@ -73,6 +93,14 @@ function OpenBar({ app }: { app: Controller }) {
           }}
         />
       </div>
+      {watching && (
+        <p class="watching" role="status">
+          <Icon name="refresh" /> Playing <strong>{watching}</strong> again whenever it changes.
+          <button type="button" class="button ghost" onClick={() => app.stopWatching()}>
+            Stop watching
+          </button>
+        </p>
+      )}
       {showLink && (
         <form
           class="link-form"
@@ -119,7 +147,7 @@ function DeviceList({ app, entries, onBrowse }: { app: Controller; entries: Libr
               <strong>{e.name}</strong> {e.version && <span class="fw-version">{e.version}</span>}
             </div>
             <div class="fw-meta">
-              {[e.author, e.source === "catalog" ? "Catalog" : e.source === "file" ? "Your file" : "Link", formatSize(e.size)]
+              {[e.author, e.source === "catalog" ? "Catalog" : e.source === "file" ? "Your file" : e.source === "dev" ? "Your build" : "Link", formatSize(e.size)]
                 .filter(Boolean)
                 .join(" · ")}
             </div>
