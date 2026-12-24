@@ -2,7 +2,7 @@
 # it (X.Y or X.Y.Z): when main has a version with no tag yet, this tags main donkey-vX.Y and
 # starts the release workflow (donkey-release.yaml) on that tag. A tag made with the workflow's
 # own token starts no workflow by itself, so it starts the release with workflow_dispatch, the
-# one event that token can start. Run it by hand on main to retry a release that didn't start.
+# one event that token can start.
 name: Donkey firmware tag
 
 on:
@@ -41,22 +41,10 @@ jobs:
           fi
           tag="donkey-v$version"
           if gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" >/dev/null 2>&1; then
-            # The tag stays where it is. Start its release again only if it has none and no run
-            # of the release workflow on it is running or has succeeded (a dispatch that failed).
-            if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-              echo "$tag is released already"
-              exit 0
-            fi
-            busy=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow donkey-release.yaml --branch "$tag" \
-              --json status,conclusion --jq '[.[] | select(.status != "completed" or .conclusion == "success")] | length')
-            if [ "$busy" != "0" ]; then
-              echo "$tag has a release run that is running or succeeded"
-              exit 0
-            fi
-            echo "$tag exists without a release: starting it again"
-          else
-            gh api -X POST "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/tags/$tag" -f sha="$GITHUB_SHA" >/dev/null
-            echo "tagged $GITHUB_SHA $tag"
+            echo "$tag exists already: nothing to do (see firmware/donkey/README.md to retry its release)"
+            exit 0
           fi
+          gh api -X POST "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/tags/$tag" -f sha="$GITHUB_SHA" >/dev/null
+          echo "tagged $GITHUB_SHA $tag"
           gh workflow run donkey-release.yaml --repo "$GITHUB_REPOSITORY" --ref "$tag"
           echo "started the release of $tag"
