@@ -55,6 +55,9 @@ static void env_release(dk_env *v)
         v->stage = 4;
 }
 
+/* a shed voice falls by 12 dB a control step: silent in about 3 ms, too smooth to click */
+#define SHED_FACTOR 0.25f
+
 static float env_step(dk_env *v, const env_rates *r, float sustain)
 {
     switch (v->stage) {
@@ -76,7 +79,8 @@ static float env_step(dk_env *v, const env_rates *r, float sustain)
         v->level = sustain;
         break;
     case 4:
-        v->level *= r->rel;
+    case 5:
+        v->level *= v->stage == 5 ? SHED_FACTOR : r->rel;
         if (v->level < ENV_FLOOR) {
             v->level = 0.0f;
             v->stage = 0;
@@ -149,6 +153,26 @@ int dk_voices_playing(const dk_engine *e)
     for (int i = 0; i < DK_VOICES; i++)
         n += e->v[i].active;
     return n;
+}
+
+int dk_shed(dk_engine *e)
+{
+    dk_voice *best = 0;
+    for (int pass = 0; pass < 2 && !best; pass++)     /* the oldest released, else the oldest held */
+        for (int i = 0; i < DK_VOICES; i++) {
+            dk_voice *v = &e->v[i];
+            if (!v->active || v->amp.stage == 5 || (pass == 0 && (v->held || v->sustained)))
+                continue;
+            if (!best || v->age < best->age)
+                best = v;
+        }
+    if (!best)
+        return 0;
+    best->held = best->sustained = 0;
+    best->amp.stage = 5;
+    if (e->p.mode != DK_POLY)                         /* a mono voice's notes go with it */
+        e->nstack = 0;
+    return 1;
 }
 
 /* -------------------------------------------------------------------- notes --- */

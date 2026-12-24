@@ -18,6 +18,9 @@ export default defineConfig({
     __BUILD_SHA__: JSON.stringify(sha),
     __BUILD_LABEL__: JSON.stringify(label),
   },
+  // The app's one page: fm1-base (firmware/donkey/base) has pages of its own, which are not Vaver's.
+  optimizeDeps: { entries: ["index.html"] },
+  server: { watch: { ignored: ["**/firmware/**"] } },
   build: {
     target: "es2022",
     // The emulator core is a WebAssembly file of its own; nothing else is large.

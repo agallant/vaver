@@ -541,6 +541,17 @@ static void draw_header(void)
         x = cv_text(x + 8, 6, &FONT_B, sound.name, dirty ? C_WHITE : C_HI);
         (void)x;
     }
+    {                                                 /* the render's share of its time */
+        uint32_t cpu = plat_cpu_pct();
+        char *e = t;
+        int_text((int32_t)cpu, t);
+        while (*e)
+            e++;
+        e[0] = '%';
+        e[1] = 0;
+        cv_text(200, 4, &FONT_XS, "CPU", C_DIM);
+        cv_text(220, 4, &FONT_XS, t, cpu >= 80u ? C_WHITE : C_GRAY);
+    }
     {                                                 /* a dot a voice, lit while it plays */
         int i;
         for (i = 0; i < DK_VOICES; i++)
@@ -650,16 +661,20 @@ void app_ui_init(void)
     ui.redraw = ui.wave_redraw = 1;
 }
 
+/* the render ran out of time: one voice fades out (fm1-base calls this where the render runs) */
+void app_overload(void) { dk_shed(&eng); }
+
 void app_frame(void)
 {
-    static uint32_t last_voices, lit_until;
+    static uint32_t last_voices, last_cpu, lit_until;
     uint32_t now = plat_ms(), voices = 0, i;
     input();
     speak();
     for (i = 0; i < DK_VOICES; i++)
         voices |= (uint32_t)eng.v[i].active << i;
-    if (voices != last_voices || (ui.msg_until && now >= ui.msg_until)) {
+    if (voices != last_voices || plat_cpu_pct() != last_cpu || (ui.msg_until && now >= ui.msg_until)) {
         last_voices = voices;
+        last_cpu = plat_cpu_pct();
         if (now >= ui.msg_until)
             ui.msg_until = 0;
         draw_header();

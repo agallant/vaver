@@ -72,7 +72,7 @@ typedef struct {
 
 typedef struct {
     float level, target, coef;
-    uint8_t stage;                    /* 0 off, 1 attack, 2 decay, 3 sustain, 4 release */
+    uint8_t stage;                    /* 0 off, 1 attack, 2 decay, 3 sustain, 4 release, 5 shed (a fast fade) */
 } dk_env;
 
 typedef struct {
@@ -117,6 +117,8 @@ void dk_midi(dk_engine *e, uint8_t status, uint8_t d1, uint8_t d2);   /* one mes
 void dk_panic(dk_engine *e);                       /* silence now */
 void dk_render(dk_engine *e, float *left, float *right, uint32_t frames);   /* adds nothing: writes */
 int dk_voices_playing(const dk_engine *e);
+int dk_shed(dk_engine *e);                         /* fade one voice out fast (the oldest released, else the
+                                                    * oldest): for a render that runs out of time; 0 if none */
 
 /* the presets (presets.c) */
 #define DK_PRESETS 16

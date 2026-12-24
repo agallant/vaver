@@ -184,6 +184,48 @@ static void test_stealing(void)
               eng.v[i].note);
 }
 
+static int has_note(int note)
+{
+    for (int i = 0; i < DK_VOICES; i++)
+        if (eng.v[i].active && eng.v[i].note == note)
+            return 1;
+    return 0;
+}
+
+static void test_shed(void)
+{
+    dk_patch p = plain();
+    level before;
+    float jump = 0.0f;
+    fresh(&p);
+    for (int n = 0; n < DK_VOICES; n++)
+        dk_note_on(&eng, 48 + n, 100);
+    render(4410);
+    dk_note_off(&eng, 52);            /* released, its tail still sounding */
+    render(256);
+    CHECK(dk_shed(&eng), "a voice to shed");
+    render(256);
+    CHECK(dk_voices_playing(&eng) == DK_VOICES - 1 && !has_note(52), "the released voice went first (%d playing)",
+          dk_voices_playing(&eng));
+    CHECK(dk_shed(&eng), "another to shed");
+    render(256);
+    CHECK(!has_note(48) && has_note(49), "then the oldest held");
+
+    /* one note: the fade has no step in it */
+    fresh(&p);
+    dk_note_on(&eng, 48, 127);
+    render(4410);
+    before = measure(L, 4410);
+    dk_shed(&eng);
+    render(512);
+    for (uint32_t i = 1; i < 512; i++)
+        if (fabsf(L[i] - L[i - 1]) > jump)
+            jump = fabsf(L[i] - L[i - 1]);
+    CHECK(jump < 0.1 * before.peak, "the shed voice fades without a click (step %.4f of peak %.4f)", jump,
+          before.peak);
+    CHECK(dk_voices_playing(&eng) == 0 && !dk_shed(&eng), "silent within 12 ms, nothing more to shed");
+}
+
 static void test_mono(void)
 {
     dk_patch p = plain();
@@ -303,6 +345,7 @@ int main(void)
     test_release();
     test_filter();
     test_stealing();
+    test_shed();
     test_mono();
     test_sustain();
     test_presets();
