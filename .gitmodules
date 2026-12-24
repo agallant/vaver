@@ -1,0 +1,3 @@
+[submodule "firmware/donkey/base"]
+	path = firmware/donkey/base
+	url = https://github.com/charlesvestal/fm1-base

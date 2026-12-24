@@ -1,0 +1,26 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Donkey's words for a screen reader (fm1-reader): the text on the screen <TAB> what to say.
+# url: https://agallant.github.io/vaver/donkey/words/
+DONKEY	donkey
+OSC 1	oscillator 1
+OSC 2	oscillator 2
+LP 12	low pass 12
+LP 24	low pass 24
+ENV AMOUNT	envelope amount
+AMP ENV	amp envelope
+MOD ENV	mod envelope
+LFO 1	L F O 1
+LFO 2	L F O 2
+LFO 1 RATE	L F O 1 rate
+LFO 2 RATE	L F O 2 rate
+OSC 1 POS	oscillator 1 position
+OSC 2 POS	oscillator 2 position
+OSC 2 PITCH	oscillator 2 pitch
+OSC 1 FINE	oscillator 1 fine
+OSC 2 FINE	oscillator 2 fine
+ST	semitones
+CT	cents
+MS	milliseconds
+HZ	hertz
+KHZ	kilohertz
+OCT	octaves

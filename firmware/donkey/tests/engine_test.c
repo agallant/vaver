@@ -8,8 +8,8 @@
 #include <string.h>
 #include <time.h>
 
-#include "../engine/donkey.h"
-#include "../engine/tables.h"
+#include "../app/engine/donkey.h"
+#include "../app/engine/tables.h"
 
 #define SR 44100.0f
 static int failures, checks;

@@ -13,7 +13,7 @@ mkdir -p "$OUT"
 SAN="-fsanitize=address,undefined -fno-sanitize-recover=all"
 for f in donkey presets tables; do
     $CC -std=c99 -O2 -g -Wall -Wextra -Werror -Wdouble-promotion -ffp-contract=off $SAN \
-        -c "$HERE/../engine/$f.c" -o "$OUT/$f.o"
+        -c "$HERE/../app/engine/$f.c" -o "$OUT/$f.o"
 done
 $CC -std=c99 -O2 -g -Wall -Wextra -Werror -ffp-contract=off $SAN \
     "$HERE/engine_test.c" "$OUT/donkey.o" "$OUT/presets.o" "$OUT/tables.o" -lm -o "$OUT/engine_test"

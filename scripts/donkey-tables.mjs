@@ -1,4 +1,4 @@
-// Writes firmware/donkey/engine/tables.c: the Donkey firmware's wavetables, after Donkey's own
+// Writes firmware/donkey/app/engine/tables.c: the Donkey firmware's wavetables, after Donkey's own
 // (https://github.com/agallant/donkey, src/dsp/wavetables.ts), cut down to fit the FM-1.
 //
 // Each table is FRAMES single-cycle frames that Position morphs through. Each frame is stored at
@@ -228,13 +228,13 @@ export function source() {
   return lines.join("\n");
 }
 
-const OUT = fileURLToPath(new URL("../firmware/donkey/engine/tables.c", import.meta.url));
+const OUT = fileURLToPath(new URL("../firmware/donkey/app/engine/tables.c", import.meta.url));
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const src = source();
   if (process.argv.includes("--check")) {
     if (readFileSync(OUT, "utf8") !== src) {
-      console.error("firmware/donkey/engine/tables.c is out of date: run node scripts/donkey-tables.mjs");
+      console.error("firmware/donkey/app/engine/tables.c is out of date: run node scripts/donkey-tables.mjs");
       process.exit(1);
     }
   } else {
