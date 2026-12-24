@@ -15,5 +15,6 @@ credits = "Built on fm1-base and felucca-bsp (MPL-2.0); the sound after Donkey (
 author = "agallant"
 description = "A polyphonic wavetable synth after Donkey: two oscillators on Donkey's wavetables, a multimode filter with drive, two envelopes, two LFOs, a four-slot mod matrix, glide, chorus and a ping-pong delay, with 16 of Donkey's presets. Play it in the Vaver emulator, or install it."
 tags = ["synth"]
+screenshot = "docs/screen.png"   # relative to firmware/donkey (the folder that holds app/)
 install = "https://agallant.github.io/vaver/"
 site = "https://agallant.github.io/vaver/"

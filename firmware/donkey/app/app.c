@@ -549,8 +549,10 @@ static void draw_header(void)
             e++;
         e[0] = '%';
         e[1] = 0;
-        cv_text(200, 4, &FONT_XS, "CPU", C_DIM);
-        cv_text(220, 4, &FONT_XS, t, cpu >= 80u ? C_WHITE : C_GRAY);
+        /* right-aligned: measured by drawing it beyond the canvas, which clips it away */
+        int32_t w = cv_text(1000, 4, &FONT_XS, t, C_GRAY) - 1000, x = 236 - w;
+        cv_text(x - 24, 4, &FONT_XS, "CPU", C_DIM);
+        cv_text(x, 4, &FONT_XS, t, cpu >= 80u ? C_WHITE : C_GRAY);
     }
     {                                                 /* a dot a voice, lit while it plays */
         int i;

@@ -114,6 +114,7 @@ in [.github/setup/README.md](.github/setup/README.md).
 | `src/app/` | The UI and the controller that ties it together |
 | `public/catalog.json` | The catalog snapshot (`scripts/catalog.mjs` refreshes it) |
 | `scripts/` | Rebuilding the core, the catalog and the icons |
+| `firmware/donkey/` | Donkey, Vaver's own FM-1 firmware: a wavetable synth ([its README](firmware/donkey/README.md)) |
 
 ## Roadmap
 
@@ -128,7 +129,8 @@ Vaver is under the BSD 3-Clause licence (`LICENSE`), except where noted. The emu
 parts of Vaver adapted from fm1-emu (`src/engine/worklet.ts`, `src/firmware/fwsc.ts`,
 `src/firmware/fetch.ts`) are fm1-emu's, MIT, Copyright (c) 2026 Joakim Eriksson
 (`src/engine/core/LICENSE`). The catalog snapshot comes from fm1-emu's list of the firmwares it
-runs, which follows the FM-1 Firmware Hub. Each firmware belongs to its author and keeps its own
+runs, which follows the FM-1 Firmware Hub. The Donkey firmware (`firmware/donkey/`) is BSD-3-Clause and builds on fm1-base and felucca-bsp
+(MPL-2.0), a git submodule. Each firmware belongs to its author and keeps its own
 licence; the catalog links to each one's source.
 
 Thanks to the FM-1 community's reverse engineering, the FM-1 Firmware Hub, every firmware author,
