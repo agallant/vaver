@@ -1,6 +1,6 @@
 import "fake-indexeddb/auto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { BootCancelled, type BootRequest, type Engine, type EngineEvents } from "../engine/engine";
+import { BootCancelled, type BootRequest, type Engine, type EngineEvents, type EngineStats } from "../engine/engine";
 import type { SyxResult } from "../engine/protocol";
 import { fakePackage } from "../firmware/fixtures";
 import { BANK_DATA, bulkDump } from "../firmware/syx";
@@ -153,6 +153,79 @@ describe("Controller: switching firmwares", () => {
     await Promise.all([playA, playB]);
     expect(app.state.current?.id).toBe("b");
     expect(app.state.toast?.tone).not.toBe("error");
+  });
+});
+
+describe("Controller: performance readouts", () => {
+  let clock = 0;
+  const sample = (over: Partial<EngineStats> = {}): EngineStats => ({
+    run: 1, interval: 1000, speed: 1, load: 0.4, starved: 0, jitRegions: 1, jitFailed: 0, jitError: "", jitBytes: 0,
+    jitCompileMs: 0, uptimeMs: 1000, halted: false, playing: true, at: (clock += 1000), ...over,
+  });
+
+  it("logs the firmware playing, and starts a new log for each new run", async () => {
+    const { app, engine, db } = setup();
+    const a = entry("a", "ha");
+    const b = entry("b", "hb");
+    await addFirmware(app, db, a);
+    await addFirmware(app, db, b);
+    const playA = app.play(a);
+    await nextBoot(engine);
+    engine.boots[0]!.resolve("none");
+    await playA;
+    expect(app.perfReport()).toBeNull();
+    engine.events.stats(sample({ load: 0.4, starved: 2 }));
+    engine.events.stats(sample({ load: 0.6 }));
+    expect(app.state.perf).toMatchObject({ points: [{ load: 0.4 }, { load: 0.6 }], dropouts: 2, ms: 2000 });
+    expect(app.perfReport()).toMatch(/Firmware: a .*\(ha\)/);
+    const playB = app.play(b);
+    await nextBoot(engine, "hb");
+    engine.boots[0]!.resolve("none");
+    await playB;
+    expect(app.state.stats).toBeNull();
+    engine.events.stats(sample({ run: 2, load: 0.1 }));
+    expect(app.state.perf).toMatchObject({ points: [{ load: 0.1 }], dropouts: 0, ms: 1000 });
+  });
+
+  it("goes on with the log of a firmware that plays on after a switch fails", async () => {
+    const { app, engine, db } = setup();
+    const a = entry("a", "ha");
+    const b = entry("b", "hb");
+    await addFirmware(app, db, a);
+    await addFirmware(app, db, b);
+    const playA = app.play(a);
+    await nextBoot(engine);
+    engine.boots[0]!.resolve("none");
+    await playA;
+    engine.events.stats(sample({ starved: 3 }));
+    const playB = app.play(b);
+    await nextBoot(engine, "hb");
+    engine.boots.splice(0)[0]!.reject(new Error("It crashed at start."));
+    await playB;
+    expect(app.state.current?.id).toBe("a");
+    // The same run of A: its log goes on.
+    engine.events.stats(sample());
+    expect(app.state.perf).toMatchObject({ dropouts: 3, ms: 2000 });
+  });
+
+  it("saves the report as a file where it cannot be copied", async () => {
+    const { app, engine, db } = setup();
+    const a = entry("a", "ha");
+    await addFirmware(app, db, a);
+    const playA = app.play(a);
+    await nextBoot(engine);
+    engine.boots[0]!.resolve("none");
+    await playA;
+    engine.events.stats(sample());
+    const writeText = vi.fn().mockRejectedValue(new Error("not allowed"));
+    vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText } });
+    const click = vi.fn();
+    vi.stubGlobal("document", { createElement: () => ({ click, remove() {} }), body: { append() {} } });
+    vi.stubGlobal("URL", { createObjectURL: () => "blob:x", revokeObjectURL() {} });
+    await app.copyPerfReport();
+    expect(writeText).toHaveBeenCalledOnce();
+    expect(click).toHaveBeenCalledOnce();
+    expect(app.state.toast?.text).toMatch(/saved as vaver-performance\.txt/);
   });
 });
 

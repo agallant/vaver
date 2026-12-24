@@ -3,6 +3,7 @@
 import wasmUrl from "./core/fm1_web.wasm?url";
 import workletUrl from "./worklet.ts?worker&url";
 import { Recording } from "./recorder";
+import { FrameMeter } from "./perf";
 import { changedSectors, packSectors, type Sector } from "../storage/flash";
 import { LED_COUNT, POT_REST, type SyxResult, type FrameMessage, type FromWorklet, type ToWorklet } from "./protocol";
 
@@ -16,6 +17,12 @@ export interface BootRequest {
 }
 
 export interface EngineStats {
+  /** Which run of a firmware these are from: a new boot is a new run, one restored after a failed switch is not. */
+  run: number;
+  /** The wall-clock milliseconds these figures cover (about a second). */
+  interval: number;
+  /** When it ended, on the audio thread's clock (ms). */
+  at: number;
   /** Emulated time per wall-clock time, over the last second (1 = real time). */
   speed: number;
   /** Share of the audio thread's time spent emulating (above ~0.9 the sound breaks up). */
@@ -23,6 +30,14 @@ export interface EngineStats {
   /** Audio blocks left unfilled in the last second. */
   starved: number;
   jitRegions: number;
+  /** Code regions the compiler gave up on (they run interpreted), and its last error. */
+  jitFailed: number;
+  jitError: string;
+  /** Compiled code size, and time spent compiling, since the firmware started. */
+  jitBytes: number;
+  jitCompileMs: number;
+  /** Emulated milliseconds since the firmware started. */
+  uptimeMs: number;
   halted: boolean;
   playing: boolean;
 }
@@ -87,6 +102,8 @@ export class Engine {
    * boot overtook can still finish before the worklet sees the newer one, and then it runs.
    */
   private sent = new Map<number, Session>();
+  /** The audio buffer setting the sound runs with (a changed setting applies at the next visit). */
+  latency: string | null = null;
   private frameListeners = new Set<FrameListener>();
   private releaseListeners = new Set<() => void>();
   private down = new Uint8Array(LED_COUNT);
@@ -99,7 +116,7 @@ export class Engine {
   private cancelStart: (() => void) | null = null;
   /** Boots given up after they were sent: the worklet drops each, or goes back from it. */
   private cancelled = new Set<number>();
-  private statWindow = { started: 0, busy: 0, emulated: 0, starved: 0 };
+  private meter = new FrameMeter();
   private _state: EngineState = "idle";
   private recording: Recording | null = null;
   private recordingId = 0;
@@ -161,6 +178,7 @@ export class Engine {
         latencyHint = (localStorage.getItem("vaver.latency") as AudioContextLatencyCategory | null) ?? "interactive";
       } catch { /* storage blocked: keep the default */ }
       this.ctx = new AudioContext({ sampleRate: 44100, latencyHint });
+      this.latency = latencyHint;
     }
     const resumed = this.ctx.state === "running" ? Promise.resolve() : this.ctx.resume();
     // One setup for every caller, so two quick taps do not make two worklets.
@@ -217,7 +235,7 @@ export class Engine {
       const seq = ++this.seq;
       this.session = { seq, hash: req.hash, name: req.name, mhz: req.mhz, base: null };
       this.sent.set(seq, this.session);
-      this.statWindow = { started: performance.now(), busy: 0, emulated: 0, starved: 0 };
+      this.resetStats();
       this.setState("booting");
       const pkg = req.bytes.slice().buffer;
       const sectors = req.sectors.length ? packSectors(req.sectors).buffer : null;
@@ -242,7 +260,10 @@ export class Engine {
       // With a firmware still running, the failure is the caller's to report; it goes on running.
       if (this.session) this.setState("running");
       else this.setState("error", message);
-      if (replaced) this.events.restored();
+      if (replaced) {
+        this.resetStats();
+        this.events.restored();
+      }
       throw error instanceof Error ? error : new Error(message);
     }
   }
@@ -458,7 +479,12 @@ export class Engine {
     const s = this.session;
     switch (m.type) {
       case "frame": {
-        if (!s || m.seq !== s.seq) return;
+        if (!s || m.seq !== s.seq) {
+          // The firmware running while a boot is pending: not shown, but its dropouts still count
+          // should the boot fail and it go on.
+          if (m.seq === this.confirmed?.seq) this.meter.addDropouts(m.starved);
+          return;
+        }
         for (const l of this.frameListeners) l(m);
         this.accumulate(m);
         return;
@@ -471,6 +497,8 @@ export class Engine {
         if (booted) {
           booted.base = m.base;
           this.confirmed = booted;
+          // Boot time is not the firmware's running time.
+          if (booted === this.session) this.resetStats(true);
           for (const seq of this.sent.keys()) if (seq <= m.seq) this.sent.delete(seq);
         }
         this.bootWaiters.get(m.seq)?.resolve(m.syx);
@@ -482,7 +510,7 @@ export class Engine {
       case "cancelled": {
         this.cancelled.delete(m.seq);
         // The worklet went back to a firmware, its statistics window starting afresh: so does this.
-        if (m.restored !== null) this.statWindow = { started: performance.now(), busy: 0, emulated: 0, starved: 0 };
+        if (m.restored !== null) this.resetStats();
         // Nothing to go back to: the worklet runs nothing now.
         if (m.restored === null && this.confirmed === null && this.session === null) this.setState("idle");
         return;
@@ -522,21 +550,30 @@ export class Engine {
   }
 
   private accumulate(m: FrameMessage): void {
-    const w = this.statWindow;
-    w.busy += m.busy;
-    w.emulated += m.emulated;
-    w.starved += m.starved;
-    const t = performance.now();
-    const elapsed = t - w.started;
-    if (elapsed < 1000) return;
+    const w = this.meter.frame(m.at, m);
+    if (!w) return;
     this.events.stats({
-      speed: w.emulated / elapsed,
-      load: w.busy / elapsed,
-      starved: w.starved,
-      jitRegions: m.jit.regions,
+      speed: w.emulated / w.ms,
+      load: w.busy / w.ms,
+      starved: w.starved,      jitRegions: m.jit.regions,
+      jitFailed: m.jit.failed,
+      jitError: m.jit.error,
+      jitBytes: m.jit.bytes,
+      jitCompileMs: m.jit.compileMs,
+      uptimeMs: m.ms,
+      run: this.session?.seq ?? 0,
+      interval: w.ms,
+      at: w.end,
       halted: m.halted,
       playing: m.playing,
     });
-    this.statWindow = { started: t, busy: 0, emulated: 0, starved: 0 };
+  }
+
+  /**
+   * Start measuring afresh from the next frame: for a firmware that has just started (`fresh`), or
+   * for one going on after a boot that didn't replace it, whose dropouts still count.
+   */
+  private resetStats(fresh = false): void {
+    this.meter.restart(fresh);
   }
 }
