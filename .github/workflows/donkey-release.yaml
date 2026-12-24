@@ -1,0 +1,25 @@
+# Builds the Donkey firmware for the FM-1 and publishes it as a release, from a tag such as
+# donkey-v1.0. The build, its attestation and the release are fm1-build's shared workflow (by the
+# FM-1 Firmware Hub): it builds where nothing can sign or write, attests the package, then releases
+# it, so a firmware hub can show the package as built from this source.
+#   gh attestation verify donkey-1.0.fwsc --repo agallant/vaver \
+#     --signer-workflow zvenson/fm1-build/.github/workflows/build.yml
+name: Donkey firmware release
+
+on:
+  push:
+    tags: ["donkey-v*"]
+
+permissions: {}
+
+jobs:
+  build:
+    uses: zvenson/fm1-build/.github/workflows/build.yml@20ea552c2140543bb8987e434f9d177e1082f4e9 # v2
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    with:
+      build: firmware/donkey/build.sh --release "${GITHUB_REF_NAME#donkey-v}"
+      packages: firmware/donkey/app/build/*.fwsc firmware/donkey/app/build/firmware.json
+      test: sh firmware/donkey/tests/run.sh

@@ -1,0 +1,20 @@
+# Donkey for the FM-1: build settings (fm1-base's tools/build.py; see firmware/donkey/README.md)
+name = "DONKEY"
+id_prefix = "FM-1_73"          # package identity: dev builds FM-1_7300, releases FM-1_73XXYYZZ
+usb_manufacturer = "Donkey"
+usb_product = "Donkey FM-1"
+o2 = ["engine/donkey.c", "engine/presets.c", "engine/tables.c"]   # the engine, at -O2 (tables.c: node scripts/donkey-tables.mjs)
+os = ["engine/presets.c", "engine/tables.c"]                       # (data only: -Os)
+words = "words.tsv"
+# the site and firmware.json, for firmware hubs
+title = "Donkey"
+tagline = "a wavetable synth, after the Donkey web synth"
+repo = "https://github.com/agallant/vaver"
+licence = "BSD-3-Clause"
+credits = "Built on fm1-base and felucca-bsp (MPL-2.0); the sound after Donkey (https://github.com/agallant/donkey)."
+author = "agallant"
+description = "A polyphonic wavetable synth after Donkey: two oscillators on Donkey's wavetables, a multimode filter with drive, two envelopes, two LFOs, a four-slot mod matrix, glide, chorus and a ping-pong delay, with 16 of Donkey's presets. Play it in the Vaver emulator, or install it."
+tags = ["synth"]
+screenshot = "docs/screen.png"   # relative to firmware/donkey (the folder that holds app/)
+install = "https://agallant.github.io/vaver/"
+site = "https://agallant.github.io/vaver/"
