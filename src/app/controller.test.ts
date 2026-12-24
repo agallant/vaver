@@ -14,6 +14,7 @@ class FakeEngine {
   running: { hash: string; name: string; mhz: number } | null = null;
   booted: { hash: string; name: string; mhz: number } | null = null;
   saves = 0;
+  screen: Uint16Array | null = null;
   /** What the firmware's flash holds when it is saved. */
   snapshot: Sector[] = [];
   constructor(readonly events: EngineEvents) {}
@@ -226,6 +227,36 @@ describe("Controller: performance readouts", () => {
     expect(writeText).toHaveBeenCalledOnce();
     expect(click).toHaveBeenCalledOnce();
     expect(app.state.toast?.text).toMatch(/saved as vaver-performance\.txt/);
+  });
+});
+
+describe("Controller: screenshots", () => {
+  it("saves the screen as a PNG named after the firmware, or says there is none yet", async () => {
+    const { app, engine, db } = setup();
+    const a = entry("a", "ha");
+    await addFirmware(app, db, a);
+    const playing = app.play(a);
+    await nextBoot(engine);
+    engine.boots[0]!.resolve("none");
+    await playing;
+    app.screenshot();
+    expect(app.state.toast?.text).toMatch(/no screen to capture/);
+    engine.screen = new Uint16Array(240 * 240).fill(0xf800);
+    const drawn: { width: number; data: Uint8ClampedArray }[] = [];
+    const saved: { download: string; href: string }[] = [];
+    vi.stubGlobal("ImageData", class { constructor(readonly data: Uint8ClampedArray, readonly width: number) {} });
+    vi.stubGlobal("URL", { createObjectURL: () => "blob:x", revokeObjectURL() {} });
+    vi.stubGlobal("document", {
+      body: { append() {} },
+      createElement: (tag: string) => tag === "canvas"
+        ? { getContext: () => ({ putImageData: (img: { width: number; data: Uint8ClampedArray }) => drawn.push(img) }), toDataURL: () => "data:image/png;base64,iVBORw==" }
+        : (() => { const link = { download: "", href: "", click() {}, remove() {} }; saved.push(link); return link; })(),
+    });
+    app.screenshot();
+    expect(drawn[0]!.width).toBe(720);
+    expect(Array.from(drawn[0]!.data.subarray(0, 4))).toEqual([255, 0, 0, 255]);
+    expect(saved[0]!.download).toMatch(/^a-\d{4}-\d\d-\d\d-\d\d-\d\d-\d\d\.png$/);
+    expect(app.state.toast?.text).toMatch(/Screenshot saved as a-/);
   });
 });
 

@@ -30,6 +30,9 @@ and FM-1 are trademarks of their owners.
   unfilled), how many seconds it fell behind, emulated time and what the compiler did. **Copy
   report** puts it all, with the firmware, clock, Vaver build and browser, on the clipboard for a
   bug report.
+- **Screenshots**: Settings → Now playing → **Save screenshot** saves the firmware's screen as a
+  720 × 720 PNG with sharp pixels, named after the firmware and the time. On a phone or tablet
+  it opens the share sheet.
 - **From other apps**: installed on Android, Vaver is in the Share menu. Share a `.fwsc`, a
   `.syx` bank or a link to a package from your files, browser or chat app. Installed from Chrome
   or Edge on a computer, Vaver opens `.fwsc` and `.syx` files (Open with). A firmware joins the
@@ -116,7 +119,7 @@ in [.github/setup/README.md](.github/setup/README.md).
 
 Each step lands without getting in the way of just picking a firmware and playing.
 
-1. **Firmware development**: screen captures, input scripts for repeatable tests.
+1. **Firmware development**: input scripts for repeatable tests.
 2. **More sources**: other firmware hubs and catalogs.
 
 ## Credits and licences
