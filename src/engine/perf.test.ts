@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { EngineStats } from "./engine";
-import { addSample, averageLoad, duration, HISTORY_MS, perfReport, type PerfLog } from "./perf";
+import { addSample, averageLoad, duration, FrameMeter, HISTORY_MS, perfReport, type PerfLog } from "./perf";
 
 const stats = (over: Partial<EngineStats> = {}): EngineStats => ({
   run: 1, interval: 1000, speed: 1, load: 0.3, starved: 0, jitRegions: 10, jitFailed: 0, jitError: "",
@@ -73,5 +73,40 @@ describe("performance log", () => {
     expect(text).toContain("Dropouts: 2 in the last second, 2 in all; behind for 1 s of 2 s");
     expect(text).toContain("Compiled code: 10 blocks, 0 failed, 4 KB, 12 ms compiling; last error: bad op");
     expect(text).toContain("Last minute of load (about one a second): 25 75");
+  });
+});
+
+describe("FrameMeter", () => {
+  const f = (busy: number, emulated = 33, starved = 0) => ({ busy, emulated, starved });
+
+  it("starts measuring at the first frame after a restart, leaving out what came before", () => {
+    const meter = new FrameMeter();
+    // Handled late: the frame's figures are from before the restart (a boot), and are dropped.
+    expect(meter.frame(5_000, f(900, 900, 4))).toBeNull();
+    let out = null;
+    for (let t = 5_100; !out; t += 100) out = meter.frame(t, f(50, 100));
+    expect(out).toEqual({ ms: 1000, busy: 500, emulated: 1000, starved: 0 });
+  });
+
+  it("starts again after a gap, such as audio suspended while hidden, keeping its dropouts", () => {
+    const meter = new FrameMeter();
+    meter.frame(0, f(0));
+    meter.frame(100, f(50, 100));
+    // Hidden for a minute: the next frame starts a new stretch instead of counting a minute.
+    expect(meter.frame(60_100, f(50, 100, 2))).toBeNull();
+    let out = null;
+    for (let t = 60_200; !out; t += 100) out = meter.frame(t, f(50, 100));
+    expect(out).toEqual({ ms: 1000, busy: 500, emulated: 1000, starved: 2 });
+  });
+
+  it("measures a fresh run after a restart", () => {
+    const meter = new FrameMeter();
+    meter.frame(0, f(0));
+    for (let t = 100; t <= 500; t += 100) meter.frame(t, f(50, 100));
+    meter.restart();
+    expect(meter.frame(600, f(999, 999, 9))).toBeNull();
+    let out = null;
+    for (let t = 700; !out; t += 100) out = meter.frame(t, f(10, 100));
+    expect(out).toEqual({ ms: 1000, busy: 100, emulated: 1000, starved: 0 });
   });
 });

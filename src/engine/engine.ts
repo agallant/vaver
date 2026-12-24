@@ -3,6 +3,7 @@
 import wasmUrl from "./core/fm1_web.wasm?url";
 import workletUrl from "./worklet.ts?worker&url";
 import { Recording } from "./recorder";
+import { FrameMeter } from "./perf";
 import { changedSectors, packSectors, type Sector } from "../storage/flash";
 import { LED_COUNT, POT_REST, type SyxResult, type FrameMessage, type FromWorklet, type ToWorklet } from "./protocol";
 
@@ -113,7 +114,7 @@ export class Engine {
   private cancelStart: (() => void) | null = null;
   /** Boots given up after they were sent: the worklet drops each, or goes back from it. */
   private cancelled = new Set<number>();
-  private statWindow = { started: 0, busy: 0, emulated: 0, starved: 0 };
+  private meter = new FrameMeter();
   private _state: EngineState = "idle";
   private recording: Recording | null = null;
   private recordingId = 0;
@@ -542,33 +543,26 @@ export class Engine {
   }
 
   private accumulate(m: FrameMessage): void {
-    const w = this.statWindow;
-    w.busy += m.busy;
-    w.emulated += m.emulated;
-    w.starved += m.starved;
-    const t = performance.now();
-    const elapsed = t - w.started;
-    if (elapsed < 1000) return;
+    const w = this.meter.frame(performance.now(), m);
+    if (!w) return;
     this.events.stats({
-      speed: w.emulated / elapsed,
-      load: w.busy / elapsed,
-      starved: w.starved,
-      jitRegions: m.jit.regions,
+      speed: w.emulated / w.ms,
+      load: w.busy / w.ms,
+      starved: w.starved,      jitRegions: m.jit.regions,
       jitFailed: m.jit.failed,
       jitError: m.jit.error,
       jitBytes: m.jit.bytes,
       jitCompileMs: m.jit.compileMs,
       uptimeMs: m.ms,
       run: this.session?.seq ?? 0,
-      interval: elapsed,
+      interval: w.ms,
       halted: m.halted,
       playing: m.playing,
     });
-    this.statWindow = { started: t, busy: 0, emulated: 0, starved: 0 };
   }
 
   /** Start measuring afresh: the firmware measured has just started, or started again. */
   private resetStats(): void {
-    this.statWindow = { started: performance.now(), busy: 0, emulated: 0, starved: 0 };
+    this.meter.restart();
   }
 }

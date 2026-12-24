@@ -1,6 +1,7 @@
 // What a firmware's run has looked like so far, for the performance readouts: the last minute of
 // the audio thread's load, and the extremes and totals since the firmware started.
 import type { EngineStats } from "./engine";
+import type { FrameMessage } from "./protocol";
 
 /** How much load history the chart shows. */
 export const HISTORY_MS = 60_000;
@@ -90,4 +91,54 @@ export function perfReport(ctx: ReportContext, s: EngineStats, log: PerfLog): st
       (s.jitError ? `; last error: ${s.jitError}` : ""),
     `Last minute of load (about one a second): ${log.points.map((p) => Math.round(p.load * 100)).join(" ")}`,
   ].join("\n");
+}
+
+/** Frames come about 30 times a second; a longer gap than this means they stopped for a while. */
+export const FRAME_GAP_MS = 250;
+
+/** What the audio thread did over a measured stretch of wall-clock time. */
+export interface Measured {
+  ms: number;
+  busy: number;
+  emulated: number;
+  starved: number;
+}
+
+/**
+ * Sums the worklet's frames into stretches of at least a second. A frame's figures cover the time
+ * since the frame before it, so a stretch starts at a frame, never at some other moment: the first
+ * frame after a restart only marks the start (whatever it carries is from before, such as a boot),
+ * and so does the first after a long gap (the audio suspended while hidden, a stalled page), whose
+ * dropouts still count.
+ */
+export class FrameMeter {
+  private started = 0;
+  private last = 0;
+  private sum = { busy: 0, emulated: 0, starved: 0 };
+  private marking = true;
+
+  restart(): void {
+    this.marking = true;
+  }
+
+  /** Adds a frame that arrived at `t` ms; returns the stretch once it is a second long. */
+  frame(t: number, m: Pick<FrameMessage, "busy" | "emulated" | "starved">): Measured | null {
+    const gap = t - this.last;
+    this.last = t;
+    if (this.marking || gap > FRAME_GAP_MS) {
+      this.sum = { busy: 0, emulated: 0, starved: this.marking ? 0 : m.starved };
+      this.started = t;
+      this.marking = false;
+      return null;
+    }
+    this.sum.busy += m.busy;
+    this.sum.emulated += m.emulated;
+    this.sum.starved += m.starved;
+    const ms = t - this.started;
+    if (ms < 1000) return null;
+    const done = { ms, ...this.sum };
+    this.sum = { busy: 0, emulated: 0, starved: 0 };
+    this.started = t;
+    return done;
+  }
 }
