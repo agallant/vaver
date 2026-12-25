@@ -12,9 +12,17 @@ describe("ownFirmware", () => {
     expect(donkey.byo).toBeUndefined();
   });
 
-  it("is the released version, and the app ships its package", () => {
+  // A release takes two PRs: one sets firmware/donkey/VERSION (merging it releases that version),
+  // then one ships the released package. So the app's version can trail VERSION, never lead it.
+  it("ships its package, of a version no newer than firmware/donkey/VERSION", () => {
+    const parts = (v: string) => v.split(".").map(Number);
+    const newer = (a: number[], b: number[]) => {
+      for (let i = 0; i < Math.max(a.length, b.length); i++) if ((a[i] ?? 0) !== (b[i] ?? 0)) return (a[i] ?? 0) > (b[i] ?? 0);
+      return false;
+    };
     const released = readFileSync(new URL("../../firmware/donkey/VERSION", import.meta.url), "utf8").trim();
-    expect(DONKEY_VERSION).toBe(released);
+    expect(DONKEY_VERSION).toMatch(/^\d+\.\d+(\.\d+)?$/);
+    expect(newer(parts(DONKEY_VERSION), parts(released))).toBe(false);
     expect(existsSync(new URL(`../../public/firmware/donkey-${DONKEY_VERSION}.fwsc`, import.meta.url))).toBe(true);
   });
 });

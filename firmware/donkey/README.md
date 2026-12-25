@@ -74,6 +74,12 @@ it again on its tag, which stays where it is: re-run the failed **Donkey firmwar
 or run that workflow by hand (Actions → Run workflow, "Use workflow from" the tag
 `donkey-vX.Y`, or `gh workflow run donkey-release.yaml --ref donkey-vX.Y`).
 
+Vaver ships the released package itself, so a release ends with a second PR, once it is out:
+put the release's `donkey-X.Y.fwsc` in `public/firmware/` (in place of the old one), set
+`DONKEY_VERSION` in `src/firmware/own.ts` to `X.Y`, and check the package against the release's
+`SHA256SUMS`. Until then the app keeps offering the previous version (a test checks it is never
+ahead of `VERSION` and that its package is there).
+
 ## Layout
 
 | Path | What |
