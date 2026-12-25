@@ -36,6 +36,8 @@ export interface CatalogEntry {
   install?: string;
   /** Listed on the Hub, not yet checked in the emulator. */
   untested?: boolean;
+  /** Leads the Popular sort (Vaver's own firmware). */
+  featured?: boolean;
 }
 
 export interface Catalog {

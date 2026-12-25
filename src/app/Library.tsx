@@ -1,5 +1,7 @@
+import { Fragment } from "preact";
 import { useMemo, useRef, useState } from "preact/hooks";
 import { searchCatalog, type CatalogEntry } from "../firmware/catalog";
+import { SORT_LABELS, sortCatalog, sortOptions, statsFor, statsParts, type RepoStats, type SortKey } from "../firmware/stats";
 import type { LibraryEntry } from "../storage/db";
 import type { Controller, Download } from "./controller";
 import { Icon } from "./icons";
@@ -184,15 +186,21 @@ function CatalogList({ app }: { app: Controller }) {
   const library = useStore(app.store, (s) => s.library);
   const downloads = useStore(app.store, (s) => s.downloads);
   const online = useStore(app.store, (s) => s.online);
+  const repoStats = useStore(app.store, (s) => s.repoStats);
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState<Filter>("all");
+  // null: the default for the moment (Best match while searching, else Popular or Suggested).
+  const [picked, setPicked] = useState<SortKey | null>(null);
   const [shown, setShown] = useState(PAGE);
 
+  const hasStats = !!repoStats && Object.keys(repoStats).length > 0;
+  const options = sortOptions(hasStats, query.trim() !== "");
+  const sort = picked && options.includes(picked) ? picked : options[0]!;
   const results = useMemo(() => {
     const all = catalog?.firmwares ?? [];
     const filtered = all.filter((f) => (filter === "all" ? true : filter === "new" ? f.untested : !f.untested));
-    return searchCatalog(filtered, query);
-  }, [catalog, query, filter]);
+    return sortCatalog(searchCatalog(filtered, query), sort, repoStats);
+  }, [catalog, query, filter, sort, repoStats]);
   const newCount = useMemo(() => catalog?.firmwares.filter((f) => f.untested).length ?? 0, [catalog]);
   const owned = useMemo(() => new Map(library.filter((e) => e.catalogId).map((e) => [e.catalogId!, e])), [library]);
 
@@ -218,6 +226,15 @@ function CatalogList({ app }: { app: Controller }) {
             value={query}
             onInput={(e) => { setQuery(e.currentTarget.value); setShown(PAGE); }}
           />
+          <label class="visually-hidden" for="catalog-sort">Sort by</label>
+          <select
+            id="catalog-sort"
+            class="sort"
+            value={sort}
+            onChange={(e) => { setPicked(e.currentTarget.value as SortKey); setShown(PAGE); }}
+          >
+            {options.map((k) => <option key={k} value={k}>{SORT_LABELS[k]}</option>)}
+          </select>
         </div>
         <div class="chips" role="group" aria-label="Show">
           {(["all", "tested", "new"] as const).map((f) => (
@@ -236,11 +253,11 @@ function CatalogList({ app }: { app: Controller }) {
         </p>
       </div>
       {results.length === 0 ? (
-        <p class="empty">Nothing matches “{query}”.</p>
+        <p class="empty">{query.trim() ? <>Nothing matches “{query}”.</> : "Nothing to show here."}</p>
       ) : (
         <ul class="fw-list">
           {results.slice(0, shown).map((f) => (
-            <CatalogRow key={f.id} app={app} entry={f} have={owned.get(f.id)} download={downloads[f.id]} online={online} />
+            <CatalogRow key={f.id} app={app} entry={f} have={owned.get(f.id)} download={downloads[f.id]} online={online} stats={statsFor(f, repoStats)} />
           ))}
         </ul>
       )}
@@ -264,9 +281,10 @@ interface RowProps {
   have: LibraryEntry | undefined;
   download: Download | undefined;
   online: boolean;
+  stats: RepoStats | undefined;
 }
 
-function CatalogRow({ app, entry, have, download, online }: RowProps) {
+function CatalogRow({ app, entry, have, download, online, stats }: RowProps) {
   const outdated = have && entry.version && have.version !== entry.version;
   const canFetch = online && !entry.byo;
   return (
@@ -291,6 +309,11 @@ function CatalogRow({ app, entry, have, download, online }: RowProps) {
               {" · "}
               <a href={entry.install} target="_blank" rel="noopener">Install on your FM-1</a>
             </>
+          )}
+          {stats && (
+            <span class="fw-stats" title={`${stats.stars} stars on GitHub; last updated ${stats.updated}`}>
+              {statsParts(stats).map((part) => <Fragment key={part}>{" · "}<span>{part}</span></Fragment>)}
+            </span>
           )}
         </div>
         {entry.about && <p class="fw-about">{entry.about}</p>}

@@ -22,6 +22,7 @@ export function ownFirmware(base: string, page: string): CatalogEntry[] {
       repo: "https://github.com/agallant/vaver/tree/main/firmware/donkey",
       package: new URL(`${base}firmware/donkey-${DONKEY_VERSION}.fwsc`, page).href,
       install: RELEASE,
+      featured: true,
     },
   ];
 }
