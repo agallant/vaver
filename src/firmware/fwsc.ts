@@ -67,6 +67,18 @@ export function httpsUrl(u: unknown, base?: string): string | null {
   }
 }
 
+/** A package URL to fetch: https, or `page`'s own origin (a package Vaver ships, also in local dev). */
+export function packageUrl(u: unknown, page: string | undefined = globalThis.location?.href): string | null {
+  if (typeof u !== "string" || !u) return null;
+  try {
+    const url = new URL(u, page);
+    if (url.protocol === "https:") return url.href;
+    return page && url.origin === new URL(page).origin ? url.href : null;
+  } catch {
+    return null;
+  }
+}
+
 /** A file name for a package, from a URL or name. */
 export function fileStem(name: string): string {
   return (name.split(/[/\\]/).pop() ?? name).replace(/\.fwsc$/i, "") || "firmware";

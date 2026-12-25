@@ -18,6 +18,9 @@ and FM-1 are trademarks of their owners.
   starting it. **Open a .fwsc file** plays a package from your device (a build of your own, or one
   downloaded from an author's site), and **From a link** takes any `https://` link to a package.
   On a computer you can also drop a file onto the window.
+- **Donkey**, Vaver's own firmware (a wavetable synth), is first in the library and ships with
+  the app. "Install on your FM-1" opens its release, with the package to install on the real
+  thing ([its README](firmware/donkey/README.md)).
 - **Developing a firmware**: in Chrome or Edge on a computer, **Watch a build** (in the
   library) plays a `.fwsc` from disk and plays it again each time your build writes a new one.
   The build keeps one library entry ("Your build"), and each new build starts from the last one's
