@@ -311,7 +311,7 @@ function CatalogRow({ app, entry, have, download, online, stats }: RowProps) {
             </>
           )}
           {stats && (
-            <span class="fw-stats" title={`${stats.stars} stars on GitHub; latest release ${stats.updated}`}>
+            <span class="fw-stats" title={`${stats.stars} stars on GitHub; last updated ${stats.updated}`}>
               {statsParts(stats).map((part) => <Fragment key={part}>{" · "}<span>{part}</span></Fragment>)}
             </span>
           )}

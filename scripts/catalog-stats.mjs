@@ -1,14 +1,17 @@
 // Collects GitHub stats for the catalog's firmwares (stars, when each repository was made, its
-// latest release or push) so the library can sort by popularity and recency. Run daily by
+// latest release, or its latest push without one) so the library can sort by popularity and recency. Run daily by
 // .github/workflows/catalog-stats.yaml, which publishes the file on the catalog-stats branch; the
 // app reads it from there. It needs a token (GH_TOKEN) for GitHub's GraphQL API.
 //
 //   GH_TOKEN=… node scripts/catalog-stats.mjs <out.json>
 import { readFileSync, writeFileSync } from "node:fs";
+import { pathToFileURL } from "node:url";
 
 const HUB = "https://thefirmwarehub.com/catalog.json";
 const NAME = /^[\w.-]+$/;
 const BATCH = 50;
+// Firmware the app lists itself, outside both catalogs (src/firmware/own.ts): Donkey lives here.
+const OWN = ["agallant/vaver"];
 
 /** "owner/name" (lower case) for a GitHub repository URL or an "owner/name" string. */
 export function repoKey(value) {
@@ -19,7 +22,7 @@ export function repoKey(value) {
 
 /** The repositories of the bundled catalog's and the Hub's firmwares. */
 export function reposIn(catalog, hub) {
-  const keys = new Set();
+  const keys = new Set(OWN);
   for (const f of catalog?.firmwares ?? []) {
     const k = repoKey(f?.repo);
     if (k) keys.add(k);
@@ -64,7 +67,10 @@ async function graphql(query, token) {
   });
   if (!r.ok) throw new Error(`GraphQL: ${r.status} ${await r.text()}`);
   // A repository that is gone or private comes back null with an error; the rest still answer.
-  return (await r.json()).data ?? {};
+  // No data at all (a rate limit, say) fails the run, so yesterday's file stays published.
+  const body = await r.json();
+  if (!body?.data) throw new Error(`GraphQL: ${JSON.stringify(body?.errors ?? body)}`);
+  return body.data;
 }
 
 async function main() {
@@ -73,7 +79,8 @@ async function main() {
   if (!out || !token) throw new Error("usage: GH_TOKEN=… node scripts/catalog-stats.mjs <out.json>");
   const catalog = JSON.parse(readFileSync(new URL("../public/catalog.json", import.meta.url), "utf8"));
   const hub = await fetch(HUB).then((r) => (r.ok ? r.json() : null)).catch(() => null);
-  if (!hub) console.log("The Hub's catalog could not be read: the bundled catalog's repositories only.");
+  // Without the Hub's list its firmware would lose its stats, so keep the published file instead.
+  if (!hub) throw new Error("The Hub's catalog could not be read; the published stats stay as they are.");
   const keys = reposIn(catalog, hub);
   const repos = {};
   for (let i = 0; i < keys.length; i += BATCH) {
@@ -85,4 +92,4 @@ async function main() {
   console.log(`${Object.keys(repos).length} of ${keys.length} repositories`);
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) await main();
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) await main();

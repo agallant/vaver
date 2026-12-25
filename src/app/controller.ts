@@ -154,6 +154,7 @@ export class Controller {
   private stopping: Promise<void> | null = null;
   private sharing: Promise<void> | null = null;
   private toastId = 0;
+  private statsRun = 0;
   private saveRevisions = new Map<string, number>();
   private saveQueue: Promise<boolean> = Promise.resolve(true);
   /** The most recently queued save, so a caller can await its own write rather than the tail. */
@@ -334,8 +335,10 @@ export class Controller {
 
   /** Bring the GitHub stats up to date; the last copy stays if this fails. */
   private async refreshStats(): Promise<void> {
+    const run = ++this.statsRun;
     try {
       const { stats, data } = await fetchStats(AbortSignal.timeout(15000));
+      if (run !== this.statsRun) return; // a later refresh answers instead
       this.store.set({ repoStats: stats });
       await this.db.setValue(STATS_CACHE, data).catch(() => {});
     } catch {

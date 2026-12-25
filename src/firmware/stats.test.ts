@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { CatalogEntry } from "./catalog";
 import { parseStats, repoKey, sortCatalog, sortOptions, statsFor, statsParts, type CatalogStats } from "./stats";
+import { ownFirmware } from "./own";
 // The collector the daily workflow runs (plain JavaScript, tested here).
 import { batchQuery, readBatch, reposIn, repoKey as scriptRepoKey } from "../../scripts/catalog-stats.mjs";
 
@@ -102,8 +103,14 @@ describe("the stats collector", () => {
       { firmwares: [{ repo: "https://github.com/A/B" }, { repo: "https://example.com/x" }] },
       { firmwares: [{ repo: "a/b" }, { repo: "c/d" }, { site: "https://github.com/e/f" }, { repo: "bad name/x" }] },
     );
-    expect(keys).toEqual(["a/b", "c/d", "e/f"]);
+    expect(keys).toEqual(["a/b", "agallant/vaver", "c/d", "e/f"]);
     expect(scriptRepoKey('a/b") { x }')).toBeNull();
+  });
+
+  it("takes the repository of the app's own firmware, which neither catalog lists", () => {
+    const own = ownFirmware("https://example.com/vaver/", "https://example.com/vaver/");
+    expect(own.length).toBeGreaterThan(0);
+    for (const f of own) expect(reposIn({}, null)).toContain(repoKey(f.repo));
   });
 
   it("asks for each repository under its own alias, and reads the answers back", () => {
