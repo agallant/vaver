@@ -18,6 +18,11 @@ and FM-1 are trademarks of their owners.
   starting it. **Open a .fwsc file** plays a package from your device (a build of your own, or one
   downloaded from an author's site), and **From a link** takes any `https://` link to a package.
   On a computer you can also drop a file onto the window.
+- **Browsing the catalog**: sort it by **Popular** (GitHub stars), **Recently updated** (latest
+  release), **Newest** or **A–Z**, and narrow it to firmware tested here or new on the Hub. The
+  stats come from a daily workflow (`.github/workflows/catalog-stats.yaml`) that publishes them on
+  the `catalog-stats` branch; the app keeps the last copy for offline use, and without one it offers
+  the catalog's own order and A–Z.
 - **Donkey**, Vaver's own firmware (a wavetable synth), is first in the library and ships with
   the app. "Install on your FM-1" opens its release, with the package to install on the real
   thing ([its README](firmware/donkey/README.md)).

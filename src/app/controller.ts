@@ -9,6 +9,7 @@ import {
   type Catalog, type CatalogEntry,
 } from "../firmware/catalog";
 import { fetchPackage, fetchUrl } from "../firmware/fetch";
+import { fetchStats, parseStats, type CatalogStats } from "../firmware/stats";
 import { checkPackage, fileStem } from "../firmware/fwsc";
 import { kindOf, takeShared } from "./shared";
 import { bulkDump, parseBank } from "../firmware/syx";
@@ -66,6 +67,8 @@ export interface AppState {
   /** The firmware list could not be loaded (it can be retried). */
   catalogFailed: boolean;
   hub: "idle" | "loading" | "live" | "offline";
+  /** GitHub stats for the catalog's firmwares, for sorting (the last copy read). */
+  repoStats: CatalogStats | null;
   downloads: Record<string, Download>;
   stats: EngineStats | null;
   /** The current firmware's run so far, for the performance readouts. */
@@ -119,6 +122,7 @@ interface Switch {
 }
 
 const HUB_CACHE = "hub-catalog";
+const STATS_CACHE = "catalog-stats";
 /** How long a taken update has to reload the page before the paused firmware plays on. */
 const UPDATE_RELOAD_MS = 10000;
 const BANKS = "banks";
@@ -202,6 +206,7 @@ export class Controller {
       catalog: null,
       catalogFailed: false,
       hub: "idle",
+      repoStats: null,
       downloads: {},
       stats: null,
       perf: null,
@@ -300,7 +305,8 @@ export class Controller {
       let catalog = await loadBundledCatalog(this.base);
       const cached = await this.db.getValue<unknown>(HUB_CACHE).catch(() => undefined);
       if (cached) catalog = mergeHub(catalog, cached);
-      this.store.set({ catalog });
+      const stats = parseStats(await this.db.getValue<unknown>(STATS_CACHE).catch(() => undefined));
+      this.store.set({ catalog, repoStats: stats ?? this.state.repoStats });
       void this.refreshHub();
     } catch (e) {
       this.store.set({ catalogFailed: true });
@@ -315,6 +321,7 @@ export class Controller {
       return;
     }
     this.store.set({ hub: "loading" });
+    void this.refreshStats();
     try {
       const hub = await fetchHubCatalog(AbortSignal.timeout(15000));
       const bundled = await loadBundledCatalog(this.base);
@@ -322,6 +329,17 @@ export class Controller {
       await this.db.setValue(HUB_CACHE, hub).catch(() => {});
     } catch {
       this.store.set({ hub: "offline" });
+    }
+  }
+
+  /** Bring the GitHub stats up to date; the last copy stays if this fails. */
+  private async refreshStats(): Promise<void> {
+    try {
+      const { stats, data } = await fetchStats(AbortSignal.timeout(15000));
+      this.store.set({ repoStats: stats });
+      await this.db.setValue(STATS_CACHE, data).catch(() => {});
+    } catch {
+      // Keep what we have: the sorts fall back to the catalog's order without stats.
     }
   }
 

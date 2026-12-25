@@ -581,10 +581,25 @@ button { font: inherit; color: inherit; }
 .tabs [aria-selected="true"] { background: var(--surface-2); color: var(--text); border-color: #444b57; }
 .count { display: inline-block; min-width: 1.5em; padding: 0 0.35em; border-radius: 999px; background: var(--bg); font-size: 0.8rem; }
 
-.catalog-tools { display: grid; gap: 0.5rem; margin-bottom: 0.5rem; }
+.catalog-tools { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0.5rem; margin-bottom: 0.5rem; }
 .search { position: relative; display: flex; align-items: center; }
 .search .icon { position: absolute; left: 0.75rem; color: var(--muted); }
+.search { gap: 0.5rem; }
 .search input { padding-left: 2.3rem; }
+.search .sort {
+  flex: 0 1 9.5rem;
+  min-width: 0;
+  max-width: 45%;
+  min-height: 44px;
+  padding: 0.5rem 0.6rem;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  font-size: 0.9rem;
+}
+.fw-stats span { white-space: nowrap; }
 .chips { display: flex; flex-wrap: wrap; gap: 0.4rem; }
 .hub-status { display: flex; flex-wrap: wrap; align-items: center; gap: 0.25rem; margin: 0; }
 

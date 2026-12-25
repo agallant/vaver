@@ -1,0 +1,57 @@
+# Collects GitHub stats for the firmware catalog (stars, creation and latest release dates) once a
+# day, for the library's Popular, Recently updated and Newest sorts. It publishes them as
+# stats.json, alone on the catalog-stats branch (one commit, replaced each time), which the app
+# reads from raw.githubusercontent.com. The script needs a token for GitHub's GraphQL API, so this
+# runs here rather than in a browser.
+name: Catalog stats
+
+on:
+  schedule:
+    - cron: "23 4 * * *"
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      [
+        scripts/catalog-stats.mjs,
+        public/catalog.json,
+        .github/workflows/catalog-stats.yaml,
+      ]
+
+permissions: {}
+
+concurrency:
+  group: catalog-stats
+  cancel-in-progress: true # a newer run's stats replace an older one's
+
+jobs:
+  stats:
+    name: Collect and publish
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write # the catalog-stats branch
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Collect
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/catalog-stats.mjs "$RUNNER_TEMP/stats.json"
+
+      - name: Publish on the catalog-stats branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          out="$RUNNER_TEMP/catalog-stats"
+          mkdir "$out"
+          cp "$RUNNER_TEMP/stats.json" "$out/stats.json"
+          cd "$out"
+          git init -q -b catalog-stats
+          git add stats.json
+          git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+            commit -q -m "Catalog stats $(date -u +%F)"
+          git push -q -f "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" HEAD:catalog-stats
